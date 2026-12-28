@@ -1,25 +1,15 @@
-# Talk Stranges — Web Version (`/web`)
+# Talk Stranges — Zero-Signup Web & Android Architecture (`/web`)
 
-This folder contains the standalone **Talk Stranges** Web application wired to the **exact same Firebase project, named Firestore database, and zero-trust security rules** as the Android app so Web and Android users can match and chat 1-on-1 in real time.
+This folder contains the standalone **Talk Stranges** Web application built with **zero signup, zero API keys, end-to-end AES-256-GCM live room encryption, and encrypted browser storage**:
 
-## Shared Firebase Backend
-- **Project ID:** `gen-lang-client-0333220624`
-- **Named Firestore Database ID:** `ai-studio-android-twostran-c525a5de-3cdb-48f9-b714-a901ab10284d`
-- **Collections:** `/users`, `/matchmaking`, `/rooms`, `/rooms/{roomId}/messages`, `/reconnect_requests`, `/reports`
+- **No Signup / No API Keys Needed:** Visitors open the web link and click **Start Chatting** immediately—no login wall, no Google account, and no GitHub repository secrets required.
+- **Cross-Platform Live Matching (Web ↔ Android):** Uses the exact same MQTT v3.1.1 over WSS relay protocol and NIST AES-256-GCM room encryption as the Android app so Web and Android users match 1-on-1 in real time.
+- **Secure Web Storage (`SecureWebVault`):** Saved chat sessions and messages are encrypted on-device using a **non-extractable 256-bit AES-GCM Web Crypto key (`crypto.subtle`)** and persisted inside **IndexedDB** (`talk_stranges_secure_vault_v1`).
+- **Phone Secure SQL Storage (Android):** On Android, messages are encrypted with an **Android Keystore (`AndroidKeyStore`) 256-bit AES-GCM key** and persisted locally in **Room SQLite (`talk_stranges_secure_vault.db`)**.
 
-## Quick Start
-1. Serve the `/web` folder on any local or static web host (Google Sign-In requires `http://localhost` or an `https://` domain authorized in Firebase Console -> Authentication -> Settings -> Authorized domains):
-   ```bash
-   npx serve web -l 3000
-   # or:
-   python3 -m http.server -d web 3000
-   ```
-2. Open `http://localhost:3000` in your browser.
-3. Click **Connect API** in the top bar and select `app/google-services.json` from this project (1-click auto-fill) or paste your Firebase Web API Key.
-4. Choose your **Region**, **Language (বাংলা / EN)**, and **Conversation Vibe**, then click **Start Chatting**!
-
-## Live Web Link via GitHub Pages
-This repository includes `.github/workflows/deploy-web.yml` to host `/web` automatically:
-1. In your GitHub repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
-2. Your live Web URL will be published at `https://<your-github-username>.github.io/<your-repo-name>/`.
-3. In [Firebase Console → Authentication → Settings → Authorized domains](https://console.firebase.google.com/project/gen-lang-client-0333220624/authentication/settings), add `<your-github-username>.github.io` so Google Sign-In works on your live web link.
+## Quick Start / Hosting
+- **GitHub Pages:** Push to GitHub — works out of the box with both **GitHub Actions** (`.github/workflows/deploy-web.yml`) and **Deploy from a branch** (`/index.html` redirect) with zero secrets required.
+- **Local Preview:**
+  ```bash
+  npx serve web -l 3000
+  ```

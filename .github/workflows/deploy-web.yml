@@ -29,17 +29,6 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Stage Firebase client config for Web auto-connect
-        env:
-          FB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY || vars.FIREBASE_WEB_API_KEY }}
-        run: |
-          if [ -n "$FB_API_KEY" ]; then
-            printf '{"apiKey":"%s","projectId":"gen-lang-client-0333220624","authDomain":"gen-lang-client-0333220624.firebaseapp.com","databaseId":"ai-studio-android-twostran-c525a5de-3cdb-48f9-b714-a901ab10284d"}\n' "$FB_API_KEY" > web/firebase-config.json
-          fi
-          if [ -f app/google-services.json ]; then
-            cp app/google-services.json web/google-services.json
-          fi
-
       - name: Upload /web static artifact
         uses: actions/upload-pages-artifact@v3
         with:

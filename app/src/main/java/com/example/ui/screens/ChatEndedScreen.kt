@@ -21,8 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
@@ -52,6 +52,7 @@ import com.example.viewmodel.formatDuration
 fun ChatEndedScreen(
     summary: EndedSummary?,
     onFindNext: () -> Unit,
+    onOpenSavedChat: (String) -> Unit,
     onReconnectWithCode: (String) -> Unit,
     onBackHome: () -> Unit,
     onReport: () -> Unit,
@@ -83,7 +84,7 @@ fun ChatEndedScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.HistoryToggleOff,
+                    imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(34.dp)
@@ -102,16 +103,15 @@ fun ChatEndedScreen(
             Spacer(Modifier.height(8.dp))
 
             Text(
-                text = "Zero history enforced — messages were wiped from the session.",
+                text = "Messages are encrypted locally in your phone's Secure SQL Vault — zero cloud history stored.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
             if (summary != null) {
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(22.dp))
 
-                // Return Code Card
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(22.dp),
@@ -157,7 +157,7 @@ fun ChatEndedScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Save this code if you'd like to reconnect via Lost Someone? Find.",
+                            text = "Both strangers can enter this code in Lost Someone? Find to reconnect live.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -175,7 +175,7 @@ fun ChatEndedScreen(
                 }
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
 
             Button(
                 onClick = onFindNext,
@@ -196,6 +196,32 @@ fun ChatEndedScreen(
 
             Spacer(Modifier.height(10.dp))
 
+            if (summary != null) {
+                OutlinedButton(
+                    onClick = { onOpenSavedChat(summary.roomId) },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("ended_open_vault_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "View Saved Chat in SQL Vault",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
             if (summary != null && summary.returnCode.length == 6) {
                 OutlinedButton(
                     onClick = { onReconnectWithCode(summary.returnCode) },
@@ -203,7 +229,7 @@ fun ChatEndedScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("ended_reconnect_button")
                 ) {
                     Icon(

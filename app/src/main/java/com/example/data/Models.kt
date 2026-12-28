@@ -1,10 +1,7 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import java.security.SecureRandom
+import android.util.Base64
 
 enum class Region(val label: String, val shortLabel: String) {
     BANGLADESH("Bangladesh", "BD"),
@@ -99,42 +96,8 @@ enum class ReportReason(val label: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
-data class UserProfile(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val region: String = Region.BANGLADESH.name,
-    val language: String = ChatLanguage.BOTH.name,
-    val themeMode: String = ThemeMode.DARK.name,
-    val wallpaperId: String = WallpaperId.OBSIDIAN.name,
-    val totalChats: Long = 0L,
-    val activeRoomId: String? = null,
-    val blockedUids: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
-)
-
-@Keep
-@IgnoreExtraProperties
-data class MatchTicket(
-    @DocumentId val id: String = "",
-    val ownerId: String = "",
-    val ticketCode: String = "",
-    val region: String = Region.BANGLADESH.name,
-    val language: String = ChatLanguage.BOTH.name,
-    val topic: String = ChatTopic.ANY.name,
-    val status: String = "WAITING",
-    val roomId: String? = null,
-    val matchedWith: String? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
-)
-
-@Keep
-@IgnoreExtraProperties
 data class ChatRoom(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val participantUids: List<String> = emptyList(),
     val status: String = "ACTIVE",
     val endedBy: String? = null,
@@ -142,36 +105,45 @@ data class ChatRoom(
     val language: String = ChatLanguage.BOTH.name,
     val topic: String = ChatTopic.ANY.name,
     val reconnectCode: String = "",
+    val roomKeyBase64: String = "",
     val typingUid: String? = null,
     val activeGame: String = MiniGame.NONE.name,
     val gamePromptIndex: Long = 0L,
     val messageCount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class ChatMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
+    val roomId: String = "",
     val senderId: String = "",
-    val participantUids: List<String> = emptyList(),
+    val isMine: Boolean = false,
     val text: String = "",
     val kind: String = MessageKind.TEXT.name,
-    @ServerTimestamp val createdAt: Timestamp? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class ReconnectRequest(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val senderId: String = "",
     val code: String = "",
     val note: String = "",
     val status: String = "OPEN",
     val roomId: String? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+data class SavedChatSummary(
+    val roomId: String,
+    val returnCode: String,
+    val region: Region,
+    val language: ChatLanguage,
+    val topic: ChatTopic,
+    val startedAtMillis: Long,
+    val updatedAtMillis: Long,
+    val durationSeconds: Long,
+    val messageCount: Int,
+    val lastMessagePreview: String,
 )
 
 data class RecentCode(
@@ -188,14 +160,34 @@ sealed interface UiState<out T> {
 
 object CodeGenerator {
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val rng = SecureRandom()
 
     fun returnCode(): String = buildString {
-        repeat(6) { append(ALPHABET.random()) }
+        repeat(6) { append(ALPHABET[rng.nextInt(ALPHABET.length)]) }
     }
 
-    fun ticketCode(): String = "TS" + (1000..9999).random()
+    fun ticketCode(): String = "TS" + (1000 + rng.nextInt(9000))
 
-    fun roomId(): String = "room_${System.currentTimeMillis()}_${(1000..9999).random()}"
+    fun ticketId(): String = "tkt_${System.currentTimeMillis()}_${randomHex(8)}"
+
+    fun anonId(): String = "anon_${randomHex(16)}"
+
+    fun roomId(): String = "room_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun messageId(): String = "msg_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun generateRoomKeyBase64(): String {
+        val bytes = ByteArray(32)
+        rng.nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    private fun randomHex(len: Int): String {
+        val hex = "0123456789abcdef"
+        return buildString(len) {
+            repeat(len) { append(hex[rng.nextInt(hex.length)]) }
+        }
+    }
 
     fun normalizeCode(raw: String): String =
         raw.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(6)
@@ -226,8 +218,8 @@ object StrangersContent {
 
     val waitingLines = listOf(
         "Brewing a cup of cha while finding your stranger…",
-        "Zero profiles. Zero history. Just two minds crossing paths.",
-        "Scanning the midnight signal across Bangladesh & beyond…",
+        "Zero signup. Instant 1-on-1 connection across Bangladesh & beyond.",
+        "Messages are encrypted locally in your device's Secure SQL Vault.",
         "Someone else is also staring at their ceiling right now.",
         "Be kind, stay anonymous, never share personal details."
     )

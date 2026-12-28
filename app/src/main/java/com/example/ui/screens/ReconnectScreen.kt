@@ -23,12 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,8 +52,7 @@ fun ReconnectScreen(
     state: StrangersUiState,
     initialCode: String,
     onBack: () -> Unit,
-    onSubmitRequest: (String, String) -> Unit,
-    onCloseRequest: (String) -> Unit,
+    onStartReconnectMatch: (String, String) -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
@@ -116,14 +113,14 @@ fun ReconnectScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Private Reconnect Request",
+                            text = "Live Return Code Channel",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Enter the 6-character Return Code from a previous chat and leave a short reminder so they recognize you.",
+                        text = "Enter the 6-character Return Code from a previous chat. When both you and your stranger enter the same code (on Android or Web), you'll immediately reconnect into an encrypted 1-on-1 room with zero signup.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -146,7 +143,7 @@ fun ReconnectScreen(
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it.take(200) },
-                        label = { Text("Short note") },
+                        label = { Text("Optional greeting note") },
                         placeholder = { Text("We talked about midnight rain & chai…") },
                         maxLines = 3,
                         supportingText = { Text("${note.length}/200") },
@@ -167,11 +164,8 @@ fun ReconnectScreen(
                     Spacer(Modifier.height(14.dp))
 
                     Button(
-                        onClick = {
-                            onSubmitRequest(code, note)
-                            note = ""
-                        },
-                        enabled = code.length == 6 && !state.isSubmittingReconnect,
+                        onClick = { onStartReconnectMatch(code, note) },
+                        enabled = code.length == 6,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.secondary,
@@ -182,17 +176,9 @@ fun ReconnectScreen(
                             .height(52.dp)
                             .testTag("submit_reconnect_button")
                     ) {
-                        if (state.isSubmittingReconnect) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onSecondary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Send Reconnect Request", style = MaterialTheme.typography.labelLarge)
-                        }
+                        Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Join Return Code Room", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -231,92 +217,6 @@ fun ReconnectScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(22.dp))
-            Text(
-                text = "YOUR RECONNECT REQUESTS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(10.dp))
-
-            if (state.myReconnectRequests.isEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No reconnect requests yet. Submit a Return Code above to leave a private ping.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    state.myReconnectRequests.forEach { req ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "#${req.code}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Surface(
-                                            color = if (req.status == "OPEN")
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            else
-                                                MaterialTheme.colorScheme.surfaceContainer,
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = req.status,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (req.status == "OPEN")
-                                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                                else
-                                                    MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = req.note,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                if (req.status == "OPEN") {
-                                    IconButton(
-                                        onClick = { onCloseRequest(req.id) },
-                                        modifier = Modifier.testTag("close_reconnect_${req.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Close request",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                             }
                         }
                     }

@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Talk Stranges — Anonymous 1-on-1 Chat (BD &amp; Global)</title>
+  <title>Talk Stranges — Zero-Signup Anonymous 1-on-1 Chat (BD &amp; Global)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -21,9 +21,9 @@
         <span class="brand-badge">BD</span>
       </div>
       <div class="topbar-actions">
-        <button id="apiConfigBtn" class="icon-pill hidden" title="Firebase API Connection">
-          <span id="apiStatusDot" class="status-dot"></span>
-          <span id="apiStatusText">Setup API</span>
+        <button id="topVaultBtn" class="icon-pill" title="Open Secure Web Chat Vault">
+          <span id="relayStatusDot" class="status-dot"></span>
+          <span id="relayStatusText">🔒 Vault</span>
         </button>
         <button id="themeToggleBtn" class="icon-btn" aria-label="Toggle theme">☀️</button>
         <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙️</button>
@@ -37,11 +37,11 @@
       <section class="hero-card">
         <div class="hero-glow"></div>
         <div class="hero-top">
-          <span class="hero-tag">ANONYMOUS 1-ON-1 · ANDROID &amp; WEB</span>
+          <span class="hero-tag">ZERO SIGNUP · ANDROID &amp; WEB LIVE</span>
           <span id="totalChatsBadge" class="chats-pill hidden">0 chats</span>
         </div>
         <h1>Meet someone random tonight.</h1>
-        <p class="hero-bn">নিজের পরিচয় ছাড়াই নতুন কারো সাথে কথা বলুন</p>
+        <p class="hero-bn">কোনো সাইনআপ ছাড়াই অপরিচিত কারো সাথে কথা বলুন</p>
       </section>
 
       <section class="option-group">
@@ -74,7 +74,7 @@
       </section>
 
       <button id="startChatBtn" class="primary-cta">
-        <span>💬 Start Chatting</span>
+        <span>💬 Start Chatting (No Signup)</span>
         <span class="cta-arrow">→</span>
       </button>
 
@@ -92,23 +92,24 @@
           <div class="list-card-icon amber">↺</div>
           <div class="list-card-body">
             <strong>Lost Someone? Find</strong>
-            <small id="reconnectSubtitle">Enter a 6-character Return Code to reconnect</small>
+            <small id="reconnectSubtitle">Enter a 6-character Return Code to reconnect live</small>
+          </div>
+          <span>→</span>
+        </button>
+
+        <button id="openVaultBtn" class="list-card">
+          <div class="list-card-icon emerald">🔒</div>
+          <div class="list-card-body">
+            <strong>Secure Web Chat Vault</strong>
+            <small id="vaultSubtitle">Messages auto-saved in AES-256 encrypted browser storage</small>
           </div>
           <span>→</span>
         </button>
       </div>
 
-      <div id="authBannerCard" class="auth-banner">
-        <div class="auth-banner-info">
-          <strong>🛡️ Bot-Free Live Matching</strong>
-          <small>Identity stays 100% hidden as "Stranger" across Web &amp; Android</small>
-        </div>
-        <button id="homeSignInBtn" class="secondary-btn">Sign in with Google</button>
-      </div>
-
       <footer class="trust-grid">
-        <div class="trust-pill">🕒 Zero history wiped on exit</div>
-        <div class="trust-pill">🛡️ One-tap report &amp; PII warnings</div>
+        <div class="trust-pill">⚡ Zero signup or login required</div>
+        <div class="trust-pill">🔒 AES-256 encrypted local web vault</div>
       </footer>
     </main>
 
@@ -130,7 +131,7 @@
           </div>
         </div>
 
-        <h2>Looking for a stranger…</h2>
+        <h2 id="searchingHeadline">Looking for a stranger…</h2>
         <div id="activeFilterPills" class="filter-tags"></div>
         <p id="waitingQuote" class="waiting-quote">Brewing a cup of cha while finding your stranger…</p>
 
@@ -194,9 +195,9 @@
     <!-- VIEW 4: CHAT ENDED -->
     <section id="viewEnded" class="view">
       <div class="ended-wrap">
-        <div class="ended-icon">🕒</div>
+        <div class="ended-icon">🔒</div>
         <h2 id="endedHeadline">Chat ended</h2>
-        <p class="muted">Zero history enforced — messages were wiped from the session.</p>
+        <p class="muted">Messages are encrypted locally in your browser's Secure Web Vault — zero cloud history stored.</p>
 
         <div class="return-code-card">
           <small class="amber-label">RETURN CODE</small>
@@ -204,7 +205,7 @@
             <span id="endedReturnCode" class="return-code-text">------</span>
             <button id="copyReturnCodeBtn" class="icon-btn" title="Copy Return Code">📋</button>
           </div>
-          <small class="muted">Save this code if you'd like to reconnect via Lost Someone? Find.</small>
+          <small class="muted">Both strangers can enter this code in Lost Someone? Find to reconnect live.</small>
           <div class="stats-row">
             <div><strong id="statDuration">00:00</strong><small>Duration</small></div>
             <div><strong id="statMessages">0</strong><small>Messages</small></div>
@@ -212,7 +213,8 @@
           </div>
         </div>
 
-        <button id="endedNextBtn" class="primary-cta">⏭ Find Next Stranger</button>
+        <button id="endedNextBtn" class="primary-cta full-w">⏭ Find Next Stranger</button>
+        <button id="endedOpenVaultBtn" class="outline-btn full-w">🔒 View Saved Chat in Web Vault</button>
         <button id="endedReconnectBtn" class="outline-amber-btn full-w">↺ Lost Someone? Reconnect</button>
 
         <div class="ended-footer-links">
@@ -230,35 +232,56 @@
       </div>
 
       <div class="surface-card">
-        <h3>↺ Private Reconnect Request</h3>
-        <p class="muted">Enter the 6-character Return Code from a previous chat and leave a short reminder.</p>
+        <h3>↺ Live Return Code Channel</h3>
+        <p class="muted">Enter the 6-character Return Code from a previous chat. When both strangers enter the same code (on Web or Android), you reconnect live with zero signup.</p>
         <div class="field-group">
           <label for="reconnectCodeInput">6-Character Return Code</label>
           <input id="reconnectCodeInput" type="text" maxlength="6" placeholder="e.g. K7M9P2" class="mono-input" />
         </div>
         <div class="field-group">
-          <label for="reconnectNoteInput">Short note (max 200 chars)</label>
-          <textarea id="reconnectNoteInput" rows="3" maxlength="200" placeholder="We talked about midnight rain &amp; chai…"></textarea>
+          <label for="reconnectNoteInput">Optional greeting note</label>
+          <textarea id="reconnectNoteInput" rows="2" maxlength="200" placeholder="We talked about midnight rain &amp; chai…"></textarea>
         </div>
-        <button id="submitReconnectBtn" class="amber-cta full-w">Send Reconnect Request</button>
+        <button id="submitReconnectBtn" class="amber-cta full-w">💬 Join Return Code Room</button>
       </div>
 
       <div id="recentCodesSection" class="option-group hidden">
         <label class="section-label">RECENT LOCAL RETURN CODES</label>
         <div id="recentCodesList" class="chip-scroll"></div>
       </div>
+    </section>
 
-      <div class="option-group">
-        <label class="section-label">YOUR RECONNECT REQUESTS</label>
-        <div id="myReconnectList" class="stack-list"></div>
+    <!-- VIEW 6: SECURE WEB CHAT VAULT -->
+    <section id="viewVault" class="view">
+      <div class="subpage-header row-between">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <button id="vaultBackBtn" class="icon-btn">←</button>
+          <h2 id="vaultHeaderTitle">Secure Web Chat Vault</h2>
+        </div>
+        <button id="vaultShredAllBtn" class="text-btn danger-text hidden">Shred All</button>
+      </div>
+
+      <div class="surface-card" style="border-color:rgba(16,185,129,0.35);">
+        <strong>🔒 AES-256-GCM · Web Crypto API + IndexedDB</strong>
+        <small class="block-muted">Encrypted with a non-extractable hardware-bound Web Crypto key inside your browser. Zero signup and zero external servers store your chat history.</small>
+      </div>
+
+      <div id="vaultSessionsPane" class="stack-list"></div>
+
+      <div id="vaultDetailPane" class="stack-list hidden">
+        <div id="vaultThreadMessages" class="messages-list" style="max-height:58dvh;background:var(--surface);border-radius:18px;padding:14px;border:1px solid var(--outline-subtle);"></div>
+        <div class="grid-2">
+          <button id="vaultReconnectBtn" class="outline-amber-btn">↺ Reconnect Live</button>
+          <button id="vaultDeleteSingleBtn" class="danger-outline-btn">🗑️ Delete Chat</button>
+        </div>
       </div>
     </section>
 
-    <!-- VIEW 6: SETTINGS & WALLPAPERS -->
+    <!-- VIEW 7: SETTINGS & WALLPAPERS -->
     <section id="viewSettings" class="view">
       <div class="subpage-header">
         <button id="settingsBackBtn" class="icon-btn">←</button>
-        <h2>Settings &amp; Safety</h2>
+        <h2>Settings &amp; Encrypted Storage</h2>
       </div>
 
       <div class="surface-card row-between">
@@ -298,6 +321,13 @@
       <div class="surface-card stack-gap">
         <div class="row-between">
           <div>
+            <strong>🔒 Encrypted Web Chat Vault</strong>
+            <small id="vaultCountSettingsLabel" class="block-muted">0 chats encrypted in IndexedDB</small>
+          </div>
+          <button id="settingsOpenVaultBtn" class="text-btn">Open</button>
+        </div>
+        <div class="row-between">
+          <div>
             <strong>🚫 Blocked Strangers</strong>
             <small id="blockedCountLabel" class="block-muted">0 hidden from future matches</small>
           </div>
@@ -314,11 +344,12 @@
 
       <div class="surface-card">
         <small class="muted">
-          🛡️ Safety Rules: Never share your phone number, address, social accounts, or money. Strangers never see your Google profile. All chat messages are wiped when a session ends.
+          🛡️ Zero-Signup Privacy: No account, email, or API key is ever required. Live rooms use end-to-end AES-256-GCM encryption across Web &amp; Android, and saved messages stay exclusively inside your browser's encrypted IndexedDB vault.
         </small>
       </div>
 
-      <button id="signOutBtn" class="danger-outline-btn full-w hidden">Sign Out</button>
+      <button id="rotateAnonIdBtn" class="outline-btn full-w">🔄 Generate Fresh Anonymous Session ID</button>
+      <button id="shredVaultSettingsBtn" class="danger-outline-btn full-w">🗑️ Wipe Encrypted Web Chat Vault</button>
     </section>
   </div>
 
@@ -360,47 +391,8 @@
     </div>
   </div>
 
-  <!-- MODAL: FIREBASE API & GOOGLE VERIFICATION -->
-  <div id="apiModal" class="modal-backdrop hidden">
-    <div class="modal-sheet">
-      <div class="modal-header">
-        <h3>🔗 Connect Talk Stranges Firebase API</h3>
-        <button id="closeApiModalBtn" class="icon-btn-sm">✕</button>
-      </div>
-      <p class="muted">
-        Connects to the exact same Firestore database as the Android app so Web &amp; Android users match live. Select <code>app/google-services.json</code> from your project or enter your Firebase Web API key.
-      </p>
-
-      <label class="file-drop-box">
-        <input type="file" id="googleServicesFileInput" accept=".json,application/json" hidden />
-        <span>📂 Load <code>app/google-services.json</code> (1-Click Auto-Setup)</span>
-      </label>
-
-      <div class="field-group">
-        <label for="fbApiKeyInput">Firebase Web API Key</label>
-        <input id="fbApiKeyInput" type="password" placeholder="Paste apiKey from Firebase Console or google-services.json" />
-      </div>
-      <div class="grid-2">
-        <div class="field-group">
-          <label for="fbProjectIdInput">Project ID</label>
-          <input id="fbProjectIdInput" type="text" value="gen-lang-client-0333220624" />
-        </div>
-        <div class="field-group">
-          <label for="fbAuthDomainInput">Auth Domain</label>
-          <input id="fbAuthDomainInput" type="text" value="gen-lang-client-0333220624.firebaseapp.com" />
-        </div>
-      </div>
-      <div class="field-group">
-        <label for="fbDatabaseIdInput">Named Firestore Database ID</label>
-        <input id="fbDatabaseIdInput" type="text" value="ai-studio-android-twostran-c525a5de-3cdb-48f9-b714-a901ab10284d" class="mono-input" />
-      </div>
-
-      <button id="saveApiConfigBtn" class="primary-cta">Save &amp; Connect API</button>
-    </div>
-  </div>
-
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="./app.js?v=4"></script>
+  <script type="module" src="./app.js?v=5"></script>
 </body>
 </html>

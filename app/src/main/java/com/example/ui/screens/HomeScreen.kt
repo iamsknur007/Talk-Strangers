@@ -65,20 +65,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.auth.GoogleSignInBannerCard
 import com.example.data.ChatLanguage
 import com.example.data.ChatTopic
 import com.example.data.Region
 import com.example.ui.theme.HindSiliguriFamily
 import com.example.viewmodel.StrangersUiState
+import androidx.compose.material.icons.rounded.Lock
 
 @Composable
 fun HomeScreen(
     state: StrangersUiState,
-    isSignedIn: Boolean = true,
-    onSignInSuccess: () -> Unit = {},
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenVault: () -> Unit,
     onOpenReconnect: () -> Unit,
     onOpenIcebreakersPreview: () -> Unit = {},
     onSelectRegion: (Region) -> Unit,
@@ -525,10 +524,7 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (state.myReconnectRequests.isNotEmpty())
-                                "${state.myReconnectRequests.count { it.status == "OPEN" }} active reconnect request(s)"
-                            else
-                                "Enter a 6-digit Return Code to reconnect",
+                            text = "Enter a 6-character Return Code to reconnect live",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -542,14 +538,65 @@ fun HomeScreen(
                 }
             }
 
-            if (!isSignedIn) {
-                Spacer(Modifier.height(14.dp))
-                GoogleSignInBannerCard(onAuthSuccess = onSignInSuccess)
+            Spacer(Modifier.height(10.dp))
+
+            // --- Phone Secure SQL Chat Vault Card ---
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { onOpenVault() }
+                    .testTag("home_vault_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Secure SQL Chat Vault",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (state.savedChats.isNotEmpty())
+                                "${state.savedChats.size} encrypted chat(s) saved in phone SQLite"
+                            else
+                                "Messages auto-saved in AES-256 encrypted phone SQL",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "Open secure SQL vault",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // --- Zero History & Safety Footer ---
+            // --- No Signup & Encrypted SQL Safety Footer ---
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -572,7 +619,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Zero history\nwiped on exit",
+                            text = "Zero signup\nEncrypted SQL vault",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

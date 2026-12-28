@@ -308,11 +308,11 @@ fun ChatScreen(
 
                 items(
                     items = state.messages,
-                    key = { it.id.ifBlank { "${it.senderId}_${it.text}_${it.createdAt}" } }
+                    key = { it.id.ifBlank { "${it.senderId}_${it.text}_${it.createdAtMillis}" } }
                 ) { message ->
                     ChatBubble(
                         message = message,
-                        isMine = message.senderId == currentUserId
+                        isMine = message.isMine || message.senderId == currentUserId
                     )
                 }
 

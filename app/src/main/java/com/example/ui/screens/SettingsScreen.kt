@@ -22,11 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,21 +47,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.auth.GoogleSignInBannerCard
 import com.example.data.WallpaperId
 import com.example.viewmodel.StrangersUiState
 
 @Composable
 fun SettingsScreen(
     state: StrangersUiState,
-    isSignedIn: Boolean = true,
-    onSignInSuccess: () -> Unit = {},
     onBack: () -> Unit,
     onToggleTheme: () -> Unit,
     onSelectWallpaper: (WallpaperId) -> Unit,
+    onOpenVault: () -> Unit,
+    onShredVault: () -> Unit,
+    onRotateIdentity: () -> Unit,
     onClearBlocked: () -> Unit,
     onClearRecentCodes: () -> Unit,
-    onSignOut: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
@@ -94,7 +94,7 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "Settings & Safety",
+                    text = "Settings & Encrypted SQL",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -144,7 +144,6 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            // Chat Wallpaper Selector
             Text(
                 text = "CHAT WALLPAPER",
                 style = MaterialTheme.typography.labelSmall,
@@ -214,9 +213,8 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            // Privacy & Safety Controls
             Text(
-                text = "PRIVACY & SAFETY",
+                text = "PHONE SECURE SQL STORAGE & PRIVACY",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -230,7 +228,35 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Encrypted SQL Chat Vault", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "${state.savedChats.size} chat(s) encrypted with Android Keystore AES-256-GCM",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = onOpenVault) {
+                            Text("Open")
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Blocked Strangers", style = MaterialTheme.typography.titleSmall)
@@ -250,7 +276,12 @@ fun SettingsScreen(
                     Spacer(Modifier.height(14.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Local Return Codes", style = MaterialTheme.typography.titleSmall)
@@ -289,55 +320,44 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Safety Rules: Never share your phone number, address, social accounts, or money. Strangers never see your Google profile. All chat messages are wiped when a session ends.",
+                        text = "Zero-Signup Architecture: No account, email, or phone number is ever required. Live rooms use end-to-end AES-256-GCM encryption, and saved conversations stay exclusively in your phone's encrypted SQLite vault.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(18.dp))
 
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+            OutlinedButton(
+                onClick = onRotateIdentity,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("settings_rotate_identity_button")
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Talk Stranges Web Companion (/web)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "A standalone browser version is bundled in the /web folder of this project and connects to the exact same Firestore database so Web and Android strangers can match live.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Generate Fresh Anonymous Session ID")
             }
 
-            Spacer(Modifier.height(24.dp))
-
-            if (isSignedIn) {
+            if (state.savedChats.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
                 OutlinedButton(
-                    onClick = onSignOut,
+                    onClick = onShredVault,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("settings_sign_out_button")
+                        .height(50.dp)
+                        .testTag("settings_shred_vault_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Sign Out", style = MaterialTheme.typography.labelLarge)
+                    Text("Wipe Encrypted SQL Chat Vault")
                 }
-            } else {
-                GoogleSignInBannerCard(onAuthSuccess = onSignInSuccess)
             }
 
             Spacer(Modifier.height(24.dp))
