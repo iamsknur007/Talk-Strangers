@@ -17,3 +17,9 @@ This folder contains the standalone **Talk Stranges** Web application wired to t
 2. Open `http://localhost:3000` in your browser.
 3. Click **Connect API** in the top bar and select `app/google-services.json` from this project (1-click auto-fill) or paste your Firebase Web API Key.
 4. Choose your **Region**, **Language (বাংলা / EN)**, and **Conversation Vibe**, then click **Start Chatting**!
+
+## Live Web Link via GitHub Pages
+This repository includes `.github/workflows/deploy-web.yml` to host `/web` automatically:
+1. In your GitHub repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Your live Web URL will be published at `https://<your-github-username>.github.io/<your-repo-name>/`.
+3. In [Firebase Console → Authentication → Settings → Authorized domains](https://console.firebase.google.com/project/gen-lang-client-0333220624/authentication/settings), add `<your-github-username>.github.io` so Google Sign-In works on your live web link.
