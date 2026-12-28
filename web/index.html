@@ -2,397 +2,459 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Talk Stranges — Zero-Signup Anonymous 1-on-1 Chat (BD &amp; Global)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#121110" id="metaThemeColor" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>Talk Stranges — Anonymous 1-on-1 Conversation</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
 
   <div class="app-shell">
-    <!-- TOP BAR -->
-    <header class="topbar">
+    <!-- MASTHEAD (Shown on primary tabs) -->
+    <header id="mainTopbar" class="topbar">
       <div class="brand" id="brandHomeBtn" role="button" tabindex="0" aria-label="Talk Stranges Home">
-        <span class="pulse-dot"></span>
-        <span class="brand-name">talk stranges</span>
-        <span class="brand-badge">BD</span>
+        <span class="brand-name">Talk Stranges</span>
+        <span class="live-cluster">
+          <span id="relayStatusDot" class="status-dot"></span>
+          <span id="relayStatusText" class="live-label">Connecting</span>
+        </span>
       </div>
       <div class="topbar-actions">
-        <button id="topVaultBtn" class="icon-pill" title="Open Secure Web Chat Vault">
-          <span id="relayStatusDot" class="status-dot"></span>
-          <span id="relayStatusText">🔒 Vault</span>
+        <button id="themeToggleBtn" class="icon-btn" aria-label="Switch theme">
+          <svg id="iconSun" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="iconMoon" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
         </button>
-        <button id="themeToggleBtn" class="icon-btn" aria-label="Toggle theme">☀️</button>
-        <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙️</button>
       </div>
     </header>
 
     <div id="errorBanner" class="error-banner hidden" role="alert"></div>
 
-    <!-- VIEW 1: HOME LOBBY -->
-    <main id="viewHome" class="view active">
-      <section class="hero-card">
-        <div class="hero-glow"></div>
-        <div class="hero-top">
-          <span class="hero-tag">ZERO SIGNUP · ANDROID &amp; WEB LIVE</span>
-          <span id="totalChatsBadge" class="chats-pill hidden">0 chats</span>
+    <!-- VIEWPORT STAGE -->
+    <div class="stage">
+      <!-- VIEW 1: TALK (HOME) -->
+      <main id="viewHome" class="view active">
+        <div class="editorial-hero">
+          <h1>Talk to someone new tonight.</h1>
+          <p class="hero-bn">নাম বা অ্যাকাউন্ট ছাড়াই অপরিচিত কারো সাথে খোলামেলা আলাপ।</p>
         </div>
-        <h1>Meet someone random tonight.</h1>
-        <p class="hero-bn">কোনো সাইনআপ ছাড়াই অপরিচিত কারো সাথে কথা বলুন</p>
-      </section>
 
-      <section class="option-group">
-        <label class="section-label">🌐 MATCH REGION</label>
-        <div class="grid-2" id="regionOptions">
-          <button class="choice-card selected" data-region="BANGLADESH">🇧🇩 <span>Bangladesh</span></button>
-          <button class="choice-card" data-region="GLOBAL">🌍 <span>Global</span></button>
-        </div>
-      </section>
-
-      <section class="option-group">
-        <label class="section-label">🈯 LANGUAGE</label>
-        <div class="grid-3" id="languageOptions">
-          <button class="choice-card selected" data-lang="BOTH"><span class="bn-font">বাংলা / EN</span></button>
-          <button class="choice-card" data-lang="BANGLA"><span class="bn-font">বাংলা</span></button>
-          <button class="choice-card" data-lang="ENGLISH"><span>English</span></button>
-        </div>
-      </section>
-
-      <section class="option-group">
-        <label class="section-label">✨ CONVERSATION VIBE</label>
-        <div class="chip-scroll" id="topicOptions">
-          <button class="vibe-chip selected" data-topic="ANY">✨ Any Topic</button>
-          <button class="vibe-chip" data-topic="NIGHT_OWL">🌙 Night Owl</button>
-          <button class="vibe-chip" data-topic="CHAI_TALK">☕ Chai Talk</button>
-          <button class="vibe-chip" data-topic="ADVICE">💬 Advice</button>
-          <button class="vibe-chip" data-topic="GAMES">🎲 Games</button>
-          <button class="vibe-chip" data-topic="MUSIC">🎧 Music</button>
-        </div>
-      </section>
-
-      <button id="startChatBtn" class="primary-cta">
-        <span>💬 Start Chatting (No Signup)</span>
-        <span class="cta-arrow">→</span>
-      </button>
-
-      <div class="action-cards">
-        <button id="openIcebreakersLobbyBtn" class="list-card">
-          <div class="list-card-icon emerald">✨</div>
-          <div class="list-card-body">
-            <strong>Icebreakers &amp; Mini-Games</strong>
-            <small>Browse বাংলা &amp; English prompts, Truth or Dare, Rapid Fire</small>
+        <section class="spec-sheet" aria-label="Conversation preferences">
+          <div class="spec-row">
+            <span class="spec-label">Region</span>
+            <div class="segmented" id="regionOptions" role="radiogroup" aria-label="Region">
+              <button type="button" class="seg-btn selected" data-region="BANGLADESH">Bangladesh</button>
+              <button type="button" class="seg-btn" data-region="GLOBAL">Global</button>
+            </div>
           </div>
-          <span>→</span>
+
+          <div class="spec-row">
+            <span class="spec-label">Language</span>
+            <div class="segmented" id="languageOptions" role="radiogroup" aria-label="Language">
+              <button type="button" class="seg-btn selected" data-lang="BOTH"><span class="bn-font">বাংলা</span> / EN</button>
+              <button type="button" class="seg-btn" data-lang="BANGLA"><span class="bn-font">বাংলা</span></button>
+              <button type="button" class="seg-btn" data-lang="ENGLISH">English</button>
+            </div>
+          </div>
+
+          <div class="spec-row">
+            <span class="spec-label">Topic</span>
+            <div class="topic-grid" id="topicOptions" role="radiogroup" aria-label="Conversation topic">
+              <button type="button" class="topic-tile selected" data-topic="ANY">Open</button>
+              <button type="button" class="topic-tile" data-topic="NIGHT_OWL">Late Night</button>
+              <button type="button" class="topic-tile" data-topic="CHAI_TALK">Chai Talk</button>
+              <button type="button" class="topic-tile" data-topic="ADVICE">Advice</button>
+              <button type="button" class="topic-tile" data-topic="GAMES">Games</button>
+              <button type="button" class="topic-tile" data-topic="MUSIC">Music</button>
+            </div>
+          </div>
+        </section>
+
+        <button type="button" id="startChatBtn" class="primary-cta">
+          <span>Start conversation</span>
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12h14M13 5l7 7-7 7"></path>
+          </svg>
         </button>
 
-        <button id="openReconnectBtn" class="list-card">
-          <div class="list-card-icon amber">↺</div>
-          <div class="list-card-body">
-            <strong>Lost Someone? Find</strong>
-            <small id="reconnectSubtitle">Enter a 6-character Return Code to reconnect live</small>
-          </div>
-          <span>→</span>
-        </button>
+        <div class="inline-meta-row">
+          <button type="button" id="openIcebreakersLobbyBtn" class="inline-link">Conversation starters &amp; games</button>
+          <span id="totalChatsBadge" class="mono-note hidden">0 chats</span>
+        </div>
 
-        <button id="openVaultBtn" class="list-card">
-          <div class="list-card-icon emerald">🔒</div>
-          <div class="list-card-body">
-            <strong>Secure Web Chat Vault</strong>
-            <small id="vaultSubtitle">Messages auto-saved in AES-256 encrypted browser storage</small>
-          </div>
-          <span>→</span>
-        </button>
-      </div>
+        <p class="quiet-footnote">
+          No signup or login. Live conversations are encrypted between peers and saved locally in your browser.
+        </p>
+      </main>
 
-      <footer class="trust-grid">
-        <div class="trust-pill">⚡ Zero signup or login required</div>
-        <div class="trust-pill">🔒 AES-256 encrypted local web vault</div>
-      </footer>
-    </main>
-
-    <!-- VIEW 2: SEARCHING RADAR -->
-    <section id="viewSearching" class="view">
-      <div class="searching-wrap">
-        <div class="queue-pill">
-          <span class="pulse-dot"></span>
-          <span id="queueTicketLabel">JOINING QUEUE</span>
+      <!-- VIEW 2: SEARCHING -->
+      <section id="viewSearching" class="view view-centered">
+        <div class="search-header-line">
+          <span id="queueTicketLabel" class="mono-note">MATCHING</span>
           <span id="searchTimer" class="mono-accent">00:00</span>
         </div>
 
-        <div class="radar-box">
-          <div class="radar-ring r1"></div>
-          <div class="radar-ring r2"></div>
-          <div class="radar-core">
-            <span class="orb emerald-orb"></span>
-            <span class="orb amber-orb"></span>
+        <div class="search-center">
+          <div class="pulse-dial" aria-hidden="true">
+            <span class="dial-ring d1"></span>
+            <span class="dial-ring d2"></span>
+            <span class="dial-static"></span>
+            <span class="dial-dot"></span>
           </div>
+
+          <h2 id="searchingHeadline" class="serif-h2">Finding someone awake…</h2>
+          <p id="activeFilterSummary" class="filter-summary">Bangladesh · বাংলা / EN · Open</p>
+          <p id="waitingQuote" class="waiting-quote">Brewing a cup of cha while finding your stranger…</p>
         </div>
 
-        <h2 id="searchingHeadline">Looking for a stranger…</h2>
-        <div id="activeFilterPills" class="filter-tags"></div>
-        <p id="waitingQuote" class="waiting-quote">Brewing a cup of cha while finding your stranger…</p>
+        <button type="button" id="cancelSearchBtn" class="outline-btn full-w">Cancel</button>
+      </section>
 
-        <button id="cancelSearchBtn" class="outline-btn full-w">✕ Cancel Search</button>
-      </div>
-    </section>
-
-    <!-- VIEW 3: LIVE 1-ON-1 CHAT -->
-    <section id="viewChat" class="view chat-view">
-      <div class="chat-header">
-        <button id="leaveChatBtn" class="icon-btn" title="Leave chat">🚪</button>
-        <div class="chat-peer-meta">
-          <div class="peer-row">
-            <span class="pulse-dot"></span>
-            <strong>Stranger</strong>
-            <span id="roomCodeBadge" class="code-tag">#------</span>
-          </div>
-          <small id="chatSubStatus">00:00 · Any Topic</small>
-        </div>
-        <button id="reportChatBtn" class="icon-btn" title="Report stranger">🚩</button>
-        <button id="nextStrangerBtn" class="next-btn">Next ⏭</button>
-      </div>
-
-      <div id="miniGameBanner" class="game-banner hidden">
-        <div class="game-banner-text">
-          <small id="gameBannerTitle">MINI-GAME</small>
-          <p id="gameBannerPrompt"></p>
-        </div>
-        <div class="game-banner-actions">
-          <button id="nextGamePromptBtn" class="text-btn">Next</button>
-          <button id="closeGameBannerBtn" class="icon-btn-sm">✕</button>
-        </div>
-      </div>
-
-      <div id="messagesList" class="messages-list"></div>
-
-      <div class="reaction-strip" id="reactionStrip">
-        <button class="react-chip" data-emoji="😂">😂</button>
-        <button class="react-chip" data-emoji="❤️">❤️</button>
-        <button class="react-chip" data-emoji="😮">😮</button>
-        <button class="react-chip" data-emoji="👏">👏</button>
-        <button class="react-chip" data-emoji="☕">☕</button>
-        <button class="react-chip" data-emoji="🌙">🌙</button>
-      </div>
-
-      <div id="piiWarningBox" class="pii-warning hidden"></div>
-
-      <form id="composerForm" class="composer-bar">
-        <button type="button" id="chatIcebreakerBtn" class="icon-btn" title="Icebreakers &amp; Mini-Games">✨</button>
-        <input
-          id="messageInput"
-          type="text"
-          maxlength="1000"
-          autocomplete="off"
-          placeholder="Write a message…"
-        />
-        <button type="submit" id="sendMsgBtn" class="send-btn" aria-label="Send">➤</button>
-      </form>
-    </section>
-
-    <!-- VIEW 4: CHAT ENDED -->
-    <section id="viewEnded" class="view">
-      <div class="ended-wrap">
-        <div class="ended-icon">🔒</div>
-        <h2 id="endedHeadline">Chat ended</h2>
-        <p class="muted">Messages are encrypted locally in your browser's Secure Web Vault — zero cloud history stored.</p>
-
-        <div class="return-code-card">
-          <small class="amber-label">RETURN CODE</small>
-          <div class="return-code-row">
-            <span id="endedReturnCode" class="return-code-text">------</span>
-            <button id="copyReturnCodeBtn" class="icon-btn" title="Copy Return Code">📋</button>
-          </div>
-          <small class="muted">Both strangers can enter this code in Lost Someone? Find to reconnect live.</small>
-          <div class="stats-row">
-            <div><strong id="statDuration">00:00</strong><small>Duration</small></div>
-            <div><strong id="statMessages">0</strong><small>Messages</small></div>
-            <div><strong id="statTopic">Any</strong><small>Vibe</small></div>
-          </div>
-        </div>
-
-        <button id="endedNextBtn" class="primary-cta full-w">⏭ Find Next Stranger</button>
-        <button id="endedOpenVaultBtn" class="outline-btn full-w">🔒 View Saved Chat in Web Vault</button>
-        <button id="endedReconnectBtn" class="outline-amber-btn full-w">↺ Lost Someone? Reconnect</button>
-
-        <div class="ended-footer-links">
-          <button id="endedHomeBtn" class="text-btn">← Back Home</button>
-          <button id="endedReportBtn" class="text-btn danger-text">🚩 Report</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 5: LOST SOMEONE? FIND -->
-    <section id="viewReconnect" class="view">
-      <div class="subpage-header">
-        <button id="reconnectBackBtn" class="icon-btn">←</button>
-        <h2>Lost Someone? Find</h2>
-      </div>
-
-      <div class="surface-card">
-        <h3>↺ Live Return Code Channel</h3>
-        <p class="muted">Enter the 6-character Return Code from a previous chat. When both strangers enter the same code (on Web or Android), you reconnect live with zero signup.</p>
-        <div class="field-group">
-          <label for="reconnectCodeInput">6-Character Return Code</label>
-          <input id="reconnectCodeInput" type="text" maxlength="6" placeholder="e.g. K7M9P2" class="mono-input" />
-        </div>
-        <div class="field-group">
-          <label for="reconnectNoteInput">Optional greeting note</label>
-          <textarea id="reconnectNoteInput" rows="2" maxlength="200" placeholder="We talked about midnight rain &amp; chai…"></textarea>
-        </div>
-        <button id="submitReconnectBtn" class="amber-cta full-w">💬 Join Return Code Room</button>
-      </div>
-
-      <div id="recentCodesSection" class="option-group hidden">
-        <label class="section-label">RECENT LOCAL RETURN CODES</label>
-        <div id="recentCodesList" class="chip-scroll"></div>
-      </div>
-    </section>
-
-    <!-- VIEW 6: SECURE WEB CHAT VAULT -->
-    <section id="viewVault" class="view">
-      <div class="subpage-header row-between">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <button id="vaultBackBtn" class="icon-btn">←</button>
-          <h2 id="vaultHeaderTitle">Secure Web Chat Vault</h2>
-        </div>
-        <button id="vaultShredAllBtn" class="text-btn danger-text hidden">Shred All</button>
-      </div>
-
-      <div class="surface-card" style="border-color:rgba(16,185,129,0.35);">
-        <strong>🔒 AES-256-GCM · Web Crypto API + IndexedDB</strong>
-        <small class="block-muted">Encrypted with a non-extractable hardware-bound Web Crypto key inside your browser. Zero signup and zero external servers store your chat history.</small>
-      </div>
-
-      <div id="vaultSessionsPane" class="stack-list"></div>
-
-      <div id="vaultDetailPane" class="stack-list hidden">
-        <div id="vaultThreadMessages" class="messages-list" style="max-height:58dvh;background:var(--surface);border-radius:18px;padding:14px;border:1px solid var(--outline-subtle);"></div>
-        <div class="grid-2">
-          <button id="vaultReconnectBtn" class="outline-amber-btn">↺ Reconnect Live</button>
-          <button id="vaultDeleteSingleBtn" class="danger-outline-btn">🗑️ Delete Chat</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 7: SETTINGS & WALLPAPERS -->
-    <section id="viewSettings" class="view">
-      <div class="subpage-header">
-        <button id="settingsBackBtn" class="icon-btn">←</button>
-        <h2>Settings &amp; Encrypted Storage</h2>
-      </div>
-
-      <div class="surface-card row-between">
-        <div>
-          <strong>🌙 Late-Night Dark Mode</strong>
-          <small id="themeModeDesc" class="block-muted">Obsidian dark theme active</small>
-        </div>
-        <button id="settingsThemeBtn" class="secondary-btn">Toggle</button>
-      </div>
-
-      <div class="option-group">
-        <label class="section-label">CHAT WALLPAPER</label>
-        <div class="grid-2" id="wallpaperOptions">
-          <button class="wallpaper-card selected" data-wp="OBSIDIAN">
-            <div class="wp-swatch wp-obsidian"></div>
-            <strong>Obsidian</strong>
-            <small>Clean midnight slate</small>
+      <!-- VIEW 3: LIVE 1-ON-1 CHAT -->
+      <section id="viewChat" class="view chat-view">
+        <div class="chat-header">
+          <button type="button" id="leaveChatBtn" class="icon-btn" aria-label="Leave conversation" title="Leave">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 12H5M12 19l-7-7 7-7"></path>
+            </svg>
           </button>
-          <button class="wallpaper-card" data-wp="DHAKA_RAIN">
-            <div class="wp-swatch wp-rain"></div>
-            <strong>Dhaka Rain</strong>
-            <small>Falling rain streaks</small>
-          </button>
-          <button class="wallpaper-card" data-wp="EMERALD_GLOW">
-            <div class="wp-swatch wp-emerald"></div>
-            <strong>Emerald Aura</strong>
-            <small>Gentle northern glow</small>
-          </button>
-          <button class="wallpaper-card" data-wp="MINIMAL">
-            <div class="wp-swatch wp-minimal"></div>
-            <strong>Minimal</strong>
-            <small>Distraction-free</small>
-          </button>
-        </div>
-      </div>
 
-      <div class="surface-card stack-gap">
-        <div class="row-between">
-          <div>
-            <strong>🔒 Encrypted Web Chat Vault</strong>
-            <small id="vaultCountSettingsLabel" class="block-muted">0 chats encrypted in IndexedDB</small>
+          <div class="chat-peer-meta">
+            <div class="peer-row">
+              <span class="status-dot connected"></span>
+              <strong>Stranger</strong>
+              <span id="roomCodeBadge" class="mono-note">#------</span>
+            </div>
+            <small id="chatSubStatus">00:00 · Open</small>
           </div>
-          <button id="settingsOpenVaultBtn" class="text-btn">Open</button>
-        </div>
-        <div class="row-between">
-          <div>
-            <strong>🚫 Blocked Strangers</strong>
-            <small id="blockedCountLabel" class="block-muted">0 hidden from future matches</small>
-          </div>
-          <button id="clearBlockedBtn" class="text-btn">Clear</button>
-        </div>
-        <div class="row-between">
-          <div>
-            <strong>🗂️ Local Return Codes</strong>
-            <small id="localCodesCountLabel" class="block-muted">0 saved on this browser</small>
-          </div>
-          <button id="clearCodesBtn" class="text-btn">Clear</button>
-        </div>
-      </div>
 
-      <div class="surface-card">
-        <small class="muted">
-          🛡️ Zero-Signup Privacy: No account, email, or API key is ever required. Live rooms use end-to-end AES-256-GCM encryption across Web &amp; Android, and saved messages stay exclusively inside your browser's encrypted IndexedDB vault.
-        </small>
-      </div>
+          <button type="button" id="reportChatBtn" class="icon-btn" aria-label="Report stranger" title="Report">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
+              <line x1="4" x2="4" y1="22" y2="15"></line>
+            </svg>
+          </button>
 
-      <button id="rotateAnonIdBtn" class="outline-btn full-w">🔄 Generate Fresh Anonymous Session ID</button>
-      <button id="shredVaultSettingsBtn" class="danger-outline-btn full-w">🗑️ Wipe Encrypted Web Chat Vault</button>
-    </section>
+          <button type="button" id="nextStrangerBtn" class="text-action-btn">Next</button>
+        </div>
+
+        <div id="miniGameBanner" class="game-banner hidden">
+          <div class="game-banner-text">
+            <small id="gameBannerTitle">MINI-GAME</small>
+            <p id="gameBannerPrompt"></p>
+          </div>
+          <div class="game-banner-actions">
+            <button type="button" id="nextGamePromptBtn" class="text-action-btn">Next</button>
+            <button type="button" id="closeGameBannerBtn" class="icon-btn-sm" aria-label="Close game">✕</button>
+          </div>
+        </div>
+
+        <div id="messagesList" class="messages-list"></div>
+
+        <div id="reactionStrip" class="reaction-strip hidden" aria-label="Quick reactions">
+          <button type="button" class="react-btn" data-emoji="😂">😂</button>
+          <button type="button" class="react-btn" data-emoji="❤️">❤️</button>
+          <button type="button" class="react-btn" data-emoji="😮">😮</button>
+          <button type="button" class="react-btn" data-emoji="👏">👏</button>
+          <button type="button" class="react-btn" data-emoji="☕">☕</button>
+          <button type="button" class="react-btn" data-emoji="🌙">🌙</button>
+        </div>
+
+        <div id="piiWarningBox" class="pii-warning hidden"></div>
+
+        <form id="composerForm" class="composer-bar">
+          <button type="button" id="chatIcebreakerBtn" class="icon-btn" aria-label="Questions and mini-games" title="Questions &amp; games">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14M5 12h14"></path>
+            </svg>
+          </button>
+          <button type="button" id="toggleReactionsBtn" class="icon-btn" aria-label="Quick reactions" title="Quick reactions">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+              <line x1="9" x2="9.01" y1="9" y2="9"></line>
+              <line x1="15" x2="15.01" y1="9" y2="9"></line>
+            </svg>
+          </button>
+          <input
+            id="messageInput"
+            type="text"
+            maxlength="1000"
+            autocomplete="off"
+            enterkeyhint="send"
+            placeholder="Message…"
+          />
+          <button type="submit" id="sendMsgBtn" class="send-btn" aria-label="Send message">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h14M13 5l7 7-7 7"></path>
+            </svg>
+          </button>
+        </form>
+      </section>
+
+      <!-- VIEW 4: CHAT ENDED -->
+      <section id="viewEnded" class="view view-centered">
+        <div class="ended-sheet">
+          <h2 id="endedHeadline" class="serif-h1">Conversation ended.</h2>
+          <p class="muted">A copy of this conversation is saved privately in your browser.</p>
+
+          <div class="ticket-box">
+            <div class="ticket-top">
+              <div>
+                <span class="spec-label">Return Code</span>
+                <div id="endedReturnCode" class="return-code-text">------</div>
+              </div>
+              <button type="button" id="copyReturnCodeBtn" class="icon-btn" aria-label="Copy Return Code" title="Copy code">
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect>
+                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>
+                </svg>
+              </button>
+            </div>
+            <div class="ticket-bottom">
+              <span><strong id="statDuration">00:00</strong> · <strong id="statMessages">0</strong> messages</span>
+              <span id="statTopic">Open</span>
+            </div>
+          </div>
+
+          <div class="action-stack">
+            <button type="button" id="endedNextBtn" class="primary-cta full-w">
+              <span>Talk to someone else</span>
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 5l7 7-7 7"></path>
+              </svg>
+            </button>
+            <button type="button" id="endedOpenVaultBtn" class="outline-btn full-w">View saved transcript</button>
+            <button type="button" id="endedReconnectBtn" class="outline-accent-btn full-w">Reconnect by code</button>
+          </div>
+
+          <div class="ended-footer-links">
+            <button type="button" id="endedHomeBtn" class="inline-link muted-link">Back to lobby</button>
+            <button type="button" id="endedReportBtn" class="inline-link danger-link">Report stranger</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: FIND (RECONNECT) -->
+      <section id="viewReconnect" class="view">
+        <div class="editorial-hero">
+          <h1>Find someone again.</h1>
+          <p class="muted">Enter the 6-character Return Code from a past conversation. When both of you open the same code, you reconnect live.</p>
+        </div>
+
+        <div class="spec-sheet">
+          <div class="spec-row">
+            <label class="spec-label" for="reconnectCodeInput">Return Code</label>
+            <input id="reconnectCodeInput" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="K7M9P2" class="mono-code-input" />
+          </div>
+          <div class="spec-row">
+            <label class="spec-label" for="reconnectNoteInput">Short note (optional)</label>
+            <textarea id="reconnectNoteInput" rows="2" maxlength="200" placeholder="e.g. We talked about midnight rain &amp; tea…"></textarea>
+          </div>
+          <div class="spec-row">
+            <button type="button" id="submitReconnectBtn" class="primary-cta full-w">
+              <span>Open waiting room</span>
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 5l7 7-7 7"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="recentCodesSection" class="section-block hidden">
+          <span class="spec-label">Recent codes on this browser</span>
+          <div id="recentCodesList" class="hairline-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: SAVED CHATS (WEB VAULT) -->
+      <section id="viewVault" class="view">
+        <!-- List Mode Header -->
+        <div id="vaultListHeader" class="row-between align-end">
+          <div class="editorial-hero compact">
+            <h1>Saved chats.</h1>
+            <p class="muted">Encrypted locally in your browser. Nothing is stored in the cloud.</p>
+          </div>
+          <button type="button" id="vaultShredAllBtn" class="inline-link danger-link hidden">Clear all</button>
+        </div>
+
+        <div id="vaultSessionsPane" class="hairline-list"></div>
+
+        <!-- Detail Transcript Mode -->
+        <div id="vaultDetailPane" class="vault-detail hidden">
+          <div class="chat-header">
+            <button type="button" id="vaultBackBtn" class="icon-btn" aria-label="Back to saved chats">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 12H5M12 19l-7-7 7-7"></path>
+              </svg>
+            </button>
+            <div class="chat-peer-meta">
+              <div class="peer-row">
+                <strong id="vaultHeaderTitle">Stranger</strong>
+              </div>
+              <small id="vaultHeaderSub">Saved on this browser</small>
+            </div>
+            <button type="button" id="vaultDeleteSingleBtn" class="icon-btn danger-icon" aria-label="Delete saved chat" title="Delete chat">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+              </svg>
+            </button>
+          </div>
+
+          <div id="vaultThreadMessages" class="messages-list vault-messages"></div>
+
+          <div class="vault-detail-footer">
+            <button type="button" id="vaultReconnectBtn" class="outline-btn full-w">Reconnect using this code</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: PREFERENCES -->
+      <section id="viewSettings" class="view">
+        <div class="editorial-hero">
+          <h1>Preferences.</h1>
+          <p class="muted">Appearance, local browser storage, and anonymous session controls.</p>
+        </div>
+
+        <div class="spec-sheet">
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Dark appearance</strong>
+              <small id="themeModeDesc" class="block-muted">Warm charcoal ink</small>
+            </div>
+            <button type="button" id="settingsThemeBtn" class="outline-btn-sm">Switch</button>
+          </div>
+
+          <div class="spec-row">
+            <span class="spec-label">Chat backdrop</span>
+            <div class="backdrop-grid" id="wallpaperOptions">
+              <button type="button" class="topic-tile selected" data-wp="OBSIDIAN">Plain</button>
+              <button type="button" class="topic-tile" data-wp="DHAKA_RAIN">Rain</button>
+              <button type="button" class="topic-tile" data-wp="EMERALD_GLOW">Warmth</button>
+              <button type="button" class="topic-tile" data-wp="MINIMAL">Clean</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="spec-sheet">
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Saved conversations</strong>
+              <small id="vaultCountSettingsLabel" class="block-muted">0 encrypted in browser storage</small>
+            </div>
+            <button type="button" id="settingsOpenVaultBtn" class="inline-link">Open</button>
+          </div>
+
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Blocked strangers</strong>
+              <small id="blockedCountLabel" class="block-muted">0 hidden from future matches</small>
+            </div>
+            <button type="button" id="clearBlockedBtn" class="inline-link">Reset</button>
+          </div>
+
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Recent Return Codes</strong>
+              <small id="localCodesCountLabel" class="block-muted">0 stored on this browser</small>
+            </div>
+            <button type="button" id="clearCodesBtn" class="inline-link">Clear</button>
+          </div>
+        </div>
+
+        <div class="action-stack">
+          <button type="button" id="rotateAnonIdBtn" class="outline-btn full-w">Reset anonymous session ID</button>
+          <button type="button" id="shredVaultSettingsBtn" class="danger-outline-btn full-w">Delete all saved chats</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- BOTTOM TAB BAR (Mobile-First Thumb Zone) -->
+    <nav id="bottomNav" class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-tab active" data-nav="viewHome">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path>
+        </svg>
+        <span>Talk</span>
+      </button>
+      <button type="button" class="nav-tab" data-nav="viewReconnect" id="openReconnectBtn">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <span>Find</span>
+      </button>
+      <button type="button" class="nav-tab" data-nav="viewVault" id="openVaultBtn">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
+        </svg>
+        <span id="navSavedLabel">Saved</span>
+      </button>
+      <button type="button" class="nav-tab" data-nav="viewSettings" id="settingsBtn">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="4" x2="20" y1="21" y2="21"></line>
+          <line x1="4" x2="20" y1="14" y2="14"></line>
+          <line x1="4" x2="20" y1="7" y2="7"></line>
+          <circle cx="9" cy="7" r="2"></circle>
+          <circle cx="15" cy="14" r="2"></circle>
+          <circle cx="10" cy="21" r="2"></circle>
+        </svg>
+        <span>Prefs</span>
+      </button>
+    </nav>
   </div>
 
-  <!-- MODAL: ICEBREAKERS & MINI-GAMES -->
+  <!-- SHEET: CONVERSATION STARTERS & MINI-GAMES -->
   <div id="icebreakerModal" class="modal-backdrop hidden">
-    <div class="modal-sheet">
+    <div class="modal-sheet" role="dialog" aria-label="Conversation starters and games">
       <div class="modal-header">
-        <div class="tab-bar">
-          <button class="tab-btn active" data-tab="icebreakers">✨ Icebreakers</button>
-          <button class="tab-btn" data-tab="games">🎲 Mini-Games</button>
+        <div class="segmented compact-seg">
+          <button type="button" class="seg-btn selected tab-btn" data-tab="icebreakers">Questions</button>
+          <button type="button" class="seg-btn tab-btn" data-tab="games">Mini-games</button>
         </div>
-        <button id="closeIcebreakerModalBtn" class="icon-btn-sm">✕</button>
+        <button type="button" id="closeIcebreakerModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
       </div>
       <div id="icebreakersTabPane">
-        <div id="packChips" class="chip-scroll"></div>
-        <div id="promptCardsList" class="stack-list scroll-pane"></div>
+        <div id="packChips" class="segmented pack-seg"></div>
+        <div id="promptCardsList" class="hairline-list scroll-pane"></div>
       </div>
-      <div id="gamesTabPane" class="stack-list hidden"></div>
+      <div id="gamesTabPane" class="hairline-list scroll-pane hidden"></div>
     </div>
   </div>
 
-  <!-- MODAL: REPORT & BLOCK -->
+  <!-- SHEET: REPORT & BLOCK -->
   <div id="reportModal" class="modal-backdrop hidden">
-    <div class="modal-sheet">
+    <div class="modal-sheet" role="dialog" aria-label="Report stranger">
       <div class="modal-header">
-        <h3>🚩 Report Stranger</h3>
-        <button id="closeReportModalBtn" class="icon-btn-sm">✕</button>
+        <h3 class="sheet-title">Report stranger</h3>
+        <button type="button" id="closeReportModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
       </div>
-      <div id="reportReasonsList" class="stack-list"></div>
-      <div class="field-group">
-        <label for="reportDetailsInput">Details (optional)</label>
+      <div id="reportReasonsList" class="hairline-list"></div>
+      <div class="field-block">
+        <label class="spec-label" for="reportDetailsInput">Note (optional)</label>
         <textarea id="reportDetailsInput" rows="2" maxlength="400" placeholder="Briefly describe what happened…"></textarea>
       </div>
       <label class="checkbox-row">
         <input type="checkbox" id="reportAlsoBlockCheck" checked />
-        <span>Also block &amp; skip to next stranger</span>
+        <span>Block &amp; move to next person</span>
       </label>
-      <button id="confirmReportBtn" class="danger-cta full-w">Submit Report</button>
+      <button type="button" id="confirmReportBtn" class="danger-cta full-w">Submit report</button>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./app.js?v=5"></script>
+  <script type="module" src="./app.js?v=7"></script>
 </body>
 </html>

@@ -10,11 +10,31 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CompassCalibration
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.CompassCalibration
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,9 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,7 +80,6 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TalkStrangesApp() {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var prefillReconnectCode by remember { mutableStateOf("") }
@@ -91,137 +109,245 @@ private fun TalkStrangesApp() {
         }
     }
 
+    val showBottomBar = when (state.destination) {
+        AppDestination.HOME,
+        AppDestination.RECONNECT,
+        AppDestination.SETTINGS -> true
+        AppDestination.VAULT -> state.selectedVaultRoomId == null
+        AppDestination.SEARCHING,
+        AppDestination.CHAT,
+        AppDestination.CHAT_ENDED -> false
+    }
+
     TwoStrangersTheme(darkTheme = state.darkMode) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = state.destination,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "app_destination"
-            ) { destination ->
-                when (destination) {
-                    AppDestination.HOME -> HomeScreen(
-                        state = state,
-                        onToggleTheme = vm::toggleTheme,
-                        onOpenSettings = vm::openSettings,
-                        onOpenVault = { vm.openVault() },
-                        onOpenReconnect = {
-                            prefillReconnectCode = ""
-                            vm.openReconnect()
-                        },
-                        onOpenIcebreakersPreview = vm::openIcebreakerSheet,
-                        onSelectRegion = vm::selectRegion,
-                        onSelectLanguage = vm::selectLanguage,
-                        onSelectTopic = vm::selectTopic,
-                        onStartChat = vm::startSearch,
-                        onDismissError = vm::clearError
-                    )
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            },
+            bottomBar = {
+                if (showBottomBar) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            tonalElevation = 0.dp
+                        ) {
+                            val itemColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-                    AppDestination.SEARCHING -> SearchingScreen(
-                        state = state,
-                        onCancel = vm::cancelSearch
-                    )
+                            NavigationBarItem(
+                                selected = state.destination == AppDestination.HOME,
+                                onClick = vm::navigateHome,
+                                icon = {
+                                    Icon(
+                                        imageVector = if (state.destination == AppDestination.HOME) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                                        contentDescription = "Talk",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                label = { Text("Talk", style = MaterialTheme.typography.labelSmall) },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("nav_talk")
+                            )
 
-                    AppDestination.CHAT -> ChatScreen(
-                        state = state,
-                        currentUserId = state.myAnonId,
-                        onDraftChange = vm::onDraftChanged,
-                        onSend = { vm.sendMessage() },
-                        onSendReaction = vm::sendReaction,
-                        onOpenIcebreakers = vm::openIcebreakerSheet,
-                        onNextGamePrompt = vm::nextGamePrompt,
-                        onCloseGame = vm::closeMiniGame,
-                        onOpenReport = vm::openReportDialog,
-                        onLeaveChat = { vm.leaveOrNext(findNextImmediately = false) },
-                        onNextStranger = { vm.leaveOrNext(findNextImmediately = true) }
-                    )
+                            NavigationBarItem(
+                                selected = state.destination == AppDestination.RECONNECT,
+                                onClick = {
+                                    prefillReconnectCode = ""
+                                    vm.openReconnect()
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (state.destination == AppDestination.RECONNECT) Icons.Rounded.CompassCalibration else Icons.Outlined.CompassCalibration,
+                                        contentDescription = "Find",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                label = { Text("Find", style = MaterialTheme.typography.labelSmall) },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("lost_someone_card")
+                            )
 
-                    AppDestination.CHAT_ENDED -> ChatEndedScreen(
-                        summary = state.endedSummary,
-                        onFindNext = vm::startSearch,
-                        onOpenSavedChat = { roomId -> vm.openVault(roomId) },
-                        onReconnectWithCode = { code ->
-                            prefillReconnectCode = code
-                            vm.openReconnect()
-                        },
-                        onBackHome = vm::navigateHome,
-                        onReport = vm::openReportDialog,
-                        onCopiedFeedback = {
-                            scope.launch { snackbarHostState.showSnackbar("Return Code copied") }
-                        }
-                    )
+                            NavigationBarItem(
+                                selected = state.destination == AppDestination.VAULT,
+                                onClick = { vm.openVault() },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (state.destination == AppDestination.VAULT) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = "Saved chats",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                label = {
+                                    val count = state.savedChats.size
+                                    Text(
+                                        text = if (count > 0) "Saved ($count)" else "Saved",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("home_vault_card")
+                            )
 
-                    AppDestination.RECONNECT -> ReconnectScreen(
-                        state = state,
-                        initialCode = prefillReconnectCode,
-                        onBack = vm::navigateHome,
-                        onStartReconnectMatch = vm::startReconnectMatch
-                    )
-
-                    AppDestination.VAULT -> VaultScreen(
-                        state = state,
-                        onBack = vm::navigateHome,
-                        onSelectSession = vm::selectVaultSession,
-                        onDeleteSession = vm::deleteVaultSession,
-                        onShredAll = vm::shredAllVaultSessions,
-                        onReconnectWithCode = { code ->
-                            prefillReconnectCode = code
-                            vm.openReconnect()
-                        },
-                        onCopiedFeedback = {
-                            scope.launch { snackbarHostState.showSnackbar("Return Code copied") }
-                        }
-                    )
-
-                    AppDestination.SETTINGS -> SettingsScreen(
-                        state = state,
-                        onBack = vm::navigateHome,
-                        onToggleTheme = vm::toggleTheme,
-                        onSelectWallpaper = vm::selectWallpaper,
-                        onOpenVault = { vm.openVault() },
-                        onShredVault = vm::shredAllVaultSessions,
-                        onRotateIdentity = vm::resetAnonymousIdentity,
-                        onClearBlocked = vm::clearBlockedUsers,
-                        onClearRecentCodes = vm::clearRecentCodes
-                    )
-                }
-            }
-
-            if (state.showIcebreakerSheet) {
-                IcebreakerAndGamesSheet(
-                    onDismiss = vm::closeIcebreakerSheet,
-                    onSendIcebreaker = {
-                        vm.closeIcebreakerSheet()
-                        if (state.destination == AppDestination.CHAT) {
-                            vm.sendIcebreaker(it)
-                        } else {
-                            vm.startSearch()
-                        }
-                    },
-                    onStartMiniGame = { game ->
-                        vm.closeIcebreakerSheet()
-                        if (state.destination == AppDestination.CHAT) {
-                            vm.startMiniGame(game)
-                        } else {
-                            vm.selectTopic(ChatTopic.GAMES)
-                            vm.startSearch()
+                            NavigationBarItem(
+                                selected = state.destination == AppDestination.SETTINGS,
+                                onClick = vm::openSettings,
+                                icon = {
+                                    Icon(
+                                        imageVector = if (state.destination == AppDestination.SETTINGS) Icons.Rounded.Tune else Icons.Outlined.Tune,
+                                        contentDescription = "Preferences",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                label = { Text("Prefs", style = MaterialTheme.typography.labelSmall) },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("home_settings_button")
+                            )
                         }
                     }
-                )
+                }
             }
-
-            if (state.showReportDialog) {
-                ReportAndBlockDialog(
-                    onDismiss = vm::closeReportDialog,
-                    onSubmit = vm::submitReport
-                )
-            }
-
-            SnackbarHost(
-                hostState = snackbarHostState,
+        ) { innerPadding ->
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp, start = 16.dp, end = 16.dp)
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                AnimatedContent(
+                    targetState = state.destination,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "app_destination"
+                ) { destination ->
+                    when (destination) {
+                        AppDestination.HOME -> HomeScreen(
+                            state = state,
+                            onToggleTheme = vm::toggleTheme,
+                            onOpenSettings = vm::openSettings,
+                            onOpenVault = { vm.openVault() },
+                            onOpenReconnect = {
+                                prefillReconnectCode = ""
+                                vm.openReconnect()
+                            },
+                            onOpenIcebreakersPreview = vm::openIcebreakerSheet,
+                            onSelectRegion = vm::selectRegion,
+                            onSelectLanguage = vm::selectLanguage,
+                            onSelectTopic = vm::selectTopic,
+                            onStartChat = vm::startSearch,
+                            onDismissError = vm::clearError
+                        )
+
+                        AppDestination.SEARCHING -> SearchingScreen(
+                            state = state,
+                            onCancel = vm::cancelSearch
+                        )
+
+                        AppDestination.CHAT -> ChatScreen(
+                            state = state,
+                            currentUserId = state.myAnonId,
+                            onDraftChange = vm::onDraftChanged,
+                            onSend = { vm.sendMessage() },
+                            onSendReaction = vm::sendReaction,
+                            onOpenIcebreakers = vm::openIcebreakerSheet,
+                            onNextGamePrompt = vm::nextGamePrompt,
+                            onCloseGame = vm::closeMiniGame,
+                            onOpenReport = vm::openReportDialog,
+                            onLeaveChat = { vm.leaveOrNext(findNextImmediately = false) },
+                            onNextStranger = { vm.leaveOrNext(findNextImmediately = true) }
+                        )
+
+                        AppDestination.CHAT_ENDED -> ChatEndedScreen(
+                            summary = state.endedSummary,
+                            onFindNext = vm::startSearch,
+                            onOpenSavedChat = { roomId -> vm.openVault(roomId) },
+                            onReconnectWithCode = { code ->
+                                prefillReconnectCode = code
+                                vm.openReconnect()
+                            },
+                            onBackHome = vm::navigateHome,
+                            onReport = vm::openReportDialog,
+                            onCopiedFeedback = {
+                                scope.launch { snackbarHostState.showSnackbar("Code copied") }
+                            }
+                        )
+
+                        AppDestination.RECONNECT -> ReconnectScreen(
+                            state = state,
+                            initialCode = prefillReconnectCode,
+                            onBack = vm::navigateHome,
+                            onStartReconnectMatch = vm::startReconnectMatch
+                        )
+
+                        AppDestination.VAULT -> VaultScreen(
+                            state = state,
+                            onBack = vm::navigateHome,
+                            onSelectSession = vm::selectVaultSession,
+                            onDeleteSession = vm::deleteVaultSession,
+                            onShredAll = vm::shredAllVaultSessions,
+                            onReconnectWithCode = { code ->
+                                prefillReconnectCode = code
+                                vm.openReconnect()
+                            },
+                            onCopiedFeedback = {
+                                scope.launch { snackbarHostState.showSnackbar("Code copied") }
+                            }
+                        )
+
+                        AppDestination.SETTINGS -> SettingsScreen(
+                            state = state,
+                            onBack = vm::navigateHome,
+                            onToggleTheme = vm::toggleTheme,
+                            onSelectWallpaper = vm::selectWallpaper,
+                            onOpenVault = { vm.openVault() },
+                            onShredVault = vm::shredAllVaultSessions,
+                            onRotateIdentity = vm::resetAnonymousIdentity,
+                            onClearBlocked = vm::clearBlockedUsers,
+                            onClearRecentCodes = vm::clearRecentCodes
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.showIcebreakerSheet) {
+            IcebreakerAndGamesSheet(
+                onDismiss = vm::closeIcebreakerSheet,
+                onSendIcebreaker = {
+                    vm.closeIcebreakerSheet()
+                    if (state.destination == AppDestination.CHAT) {
+                        vm.sendIcebreaker(it)
+                    } else {
+                        vm.startSearch()
+                    }
+                },
+                onStartMiniGame = { game ->
+                    vm.closeIcebreakerSheet()
+                    if (state.destination == AppDestination.CHAT) {
+                        vm.startMiniGame(game)
+                    } else {
+                        vm.selectTopic(ChatTopic.GAMES)
+                        vm.startSearch()
+                    }
+                }
+            )
+        }
+
+        if (state.showReportDialog) {
+            ReportAndBlockDialog(
+                onDismiss = vm::closeReportDialog,
+                onSubmit = vm::submitReport
             )
         }
     }

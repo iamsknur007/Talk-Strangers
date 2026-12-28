@@ -2,14 +2,26 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Talk Stranges — Web</title>
-  <meta http-equiv="refresh" content="0; url=./web/" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>Talk Stranges</title>
+  <meta http-equiv="refresh" content="0; url=./web/?v=7" />
   <script>
-    window.location.replace("./web/" + window.location.search + window.location.hash);
+    try {
+      Object.keys(localStorage).forEach(function (k) {
+        if (k.indexOf("firebase") !== -1 || k.indexOf("ts_web_firebase") !== -1) {
+          localStorage.removeItem(k);
+        }
+      });
+    } catch (e) {}
+    var qs = window.location.search;
+    var target = "./web/" + (qs ? qs + "&v=7" : "?v=7") + window.location.hash;
+    window.location.replace(target);
   </script>
 </head>
-<body style="background:#0B1017;color:#EDF2F7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-  <p>Opening <a href="./web/" style="color:#00C49A;">Talk Stranges Web</a>…</p>
+<body style="background:#121110;color:#F4EFE8;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100dvh;margin:0;">
+  <p style="font-size:14px;">Opening <a href="./web/?v=7" style="color:#E26D4B;text-decoration:none;border-bottom:1px solid #E26D4B;">Talk Stranges</a>…</p>
 </body>
 </html>

@@ -25,31 +25,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.example.R
 import com.example.data.StrangersContent
 import com.example.viewmodel.StrangersUiState
 import com.example.viewmodel.formatDuration
@@ -61,22 +49,23 @@ fun SearchingScreen(
 ) {
     BackHandler(onBack = onCancel)
 
-    val transition = rememberInfiniteTransition(label = "radar")
-    val ring1 by transition.animateFloat(
-        initialValue = 0.25f,
+    val transition = rememberInfiniteTransition(label = "pulse")
+    val wave1 by transition.animateFloat(
+        initialValue = 0.15f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
-        label = "ring1"
+        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave1"
     )
-    val ring2 by transition.animateFloat(
-        initialValue = 0.6f,
+    val wave2 by transition.animateFloat(
+        initialValue = 0.55f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
-        label = "ring2"
+        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave2"
     )
-    val primaryColor = MaterialTheme.colorScheme.primary
+
+    val ringColor = MaterialTheme.colorScheme.onBackground
+    val accentColor = MaterialTheme.colorScheme.primary
     val quoteIndex = ((state.searchSeconds / 4L) % StrangersContent.waitingLines.size).toInt()
-    val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_searching_radar) else null
 
     Box(
         modifier = Modifier
@@ -88,96 +77,88 @@ fun SearchingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Status Chip
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            // Top minimal queue line (no pill box)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = state.activeTicketCode?.let { "QUEUE #$it" } ?: "JOINING QUEUE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = formatDuration(state.searchSeconds),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    text = if (state.activeReconnectCode != null)
+                        "CODE #${state.activeReconnectCode}"
+                    else
+                        state.activeTicketCode?.let { "TICKET $it" } ?: "MATCHING",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = formatDuration(state.searchSeconds),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
-            // Center Animated Radar Art
+            // Minimalist Hairline Concentric Pulse (No AI Stock Image)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    modifier = Modifier.size(260.dp),
+                    modifier = Modifier.size(180.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val maxR = size.minDimension / 2f
                         drawCircle(
-                            color = primaryColor.copy(alpha = (1f - ring1) * 0.45f),
-                            radius = maxR * ring1,
-                            style = Stroke(width = 3f)
+                            color = ringColor.copy(alpha = 0.08f),
+                            radius = maxR * 0.45f,
+                            style = Stroke(width = 1.5f)
                         )
                         drawCircle(
-                            color = primaryColor.copy(alpha = (1f - ring2) * 0.3f),
-                            radius = maxR * ring2,
+                            color = ringColor.copy(alpha = (1f - wave1) * 0.28f),
+                            radius = maxR * wave1,
                             style = Stroke(width = 2f)
                         )
+                        drawCircle(
+                            color = accentColor.copy(alpha = (1f - wave2) * 0.35f),
+                            radius = maxR * wave2,
+                            style = Stroke(width = 2f)
+                        )
+                        drawCircle(
+                            color = accentColor,
+                            radius = 7.dp.toPx()
+                        )
                     }
-                    AsyncImage(
-                        model = R.drawable.img_searching_radar,
-                        contentDescription = "Searching for an anonymous stranger",
-                        placeholder = previewPainter,
-                        error = previewPainter,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(200.dp)
-                            .clip(CircleShape)
-                    )
                 }
 
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
 
                 Text(
-                    text = "Looking for a stranger…",
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = if (state.activeReconnectCode != null)
+                        "Waiting on code #${state.activeReconnectCode}…"
+                    else
+                        "Finding someone awake…",
+                    style = MaterialTheme.typography.displayMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
 
-                // Active Filters Pill
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterTag(state.region.label)
-                    FilterTag(state.language.nativeLabel)
-                    FilterTag(state.topic.label)
-                }
+                Text(
+                    text = "${state.region.label}  ·  ${state.language.nativeLabel}  ·  ${state.topic.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(24.dp))
 
                 AnimatedContent(
                     targetState = StrangersContent.waitingLines[quoteIndex],
-                    transitionSpec = { fadeIn(tween(400)) togetherWith fadeOut(tween(400)) },
+                    transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(350)) },
                     label = "waiting_line"
                 ) { line ->
                     Text(
@@ -186,51 +167,27 @@ fun SearchingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .height(44.dp)
+                            .padding(horizontal = 20.dp)
+                            .height(46.dp)
                     )
                 }
             }
 
-            // Bottom Cancel Button
             OutlinedButton(
                 onClick = onCancel,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
                     .testTag("cancel_search_button")
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Cancel Search",
+                    text = "Cancel",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun FilterTag(text: String) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
     }
 }

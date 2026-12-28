@@ -1,6 +1,27 @@
 // Talk Stranges — Zero-Signup Cross-Platform Live Chat + Encrypted Web Vault (AES-256-GCM + IndexedDB)
 // Wire-compatible 1:1 with the Android app (MQTT v3.1.1 over WSS + NIST AES-256-GCM room encryption).
 
+(function purgeLegacyAuthCache() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.includes("firebase") || key.startsWith("ts_web_firebase")) {
+        localStorage.removeItem(key);
+      }
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister()));
+    }
+  } catch {
+    // ignore storage errors in restricted modes
+  }
+  document.getElementById("apiModal")?.remove();
+  document.getElementById("authBannerCard")?.remove();
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=7")) {
+    const sep = window.location.search ? "&" : "?";
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=7${window.location.hash}`);
+  }
+})();
+
 const TOPIC_PREFIX = "talkstranges/v2";
 const LOBBY_TOPIC = `${TOPIC_PREFIX}/lobby`;
 const STORAGE_PREFS_KEY = "talk_stranges_prefs_v2";
@@ -12,8 +33,8 @@ const BROKERS = [
 ];
 
 const TOPIC_LABELS = {
-  ANY: "Any Topic",
-  NIGHT_OWL: "Night Owl",
+  ANY: "Open",
+  NIGHT_OWL: "Late Night",
   CHAI_TALK: "Chai Talk",
   ADVICE: "Advice",
   GAMES: "Games",
@@ -763,13 +784,13 @@ function formatDuration(sec) {
 function detectPii(text) {
   if (!text) return null;
   if (/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(text)) {
-    return "⚠️ Heads up: this looks like an email address. Keep your identity private.";
+    return "Heads up: this looks like an email address. Keep your identity private.";
   }
   if (/(?:\+?880[\s-]?|0)1[3-9][\s-]?\d{2}[\s-]?\d{3}[\s-]?\d{3}/.test(text) || /\+?\d[\d\s\-()]{8,}\d/.test(text)) {
-    return "⚠️ Heads up: this looks like a phone number. Avoid sharing contact info.";
+    return "Heads up: this looks like a phone number. Avoid sharing personal contact info.";
   }
   if (/(instagram\.com|facebook\.com|fb\.com|t\.me|wa\.me|whatsapp|telegram)/i.test(text)) {
-    return "⚠️ Reminder: sharing social links removes your anonymity.";
+    return "Reminder: sharing social links removes your anonymity.";
   }
   return null;
 }
@@ -779,7 +800,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 2800);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
 }
 
 function showError(msg) {
@@ -795,6 +816,19 @@ function showError(msg) {
 function switchView(viewId) {
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
   document.getElementById(viewId).classList.add("active");
+
+  const isPrimaryTab =
+    viewId === "viewHome" ||
+    viewId === "viewReconnect" ||
+    viewId === "viewSettings" ||
+    (viewId === "viewVault" && !activeVaultSession);
+
+  document.getElementById("mainTopbar").classList.toggle("hidden", !isPrimaryTab);
+  document.getElementById("bottomNav").classList.toggle("hidden", !isPrimaryTab);
+
+  document.querySelectorAll("#bottomNav .nav-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.nav === viewId);
+  });
 }
 
 // ============================================================================
@@ -815,7 +849,9 @@ function initRelay() {
     (topic, payload) => handleRelayPacket(topic, payload),
     (connected) => {
       const dot = document.getElementById("relayStatusDot");
+      const text = document.getElementById("relayStatusText");
       dot.classList.toggle("connected", connected);
+      text.textContent = connected ? "Live" : "Connecting";
     }
   );
   mqtt.connect();
@@ -834,8 +870,8 @@ function startLobbySearch() {
   proposalLockUntil = 0;
   searchSeconds = 0;
 
-  document.getElementById("searchingHeadline").textContent = "Looking for a stranger…";
-  document.getElementById("queueTicketLabel").textContent = `QUEUE #${ticketCode}`;
+  document.getElementById("searchingHeadline").textContent = "Finding someone awake…";
+  document.getElementById("queueTicketLabel").textContent = `TICKET ${ticketCode}`;
   document.getElementById("searchTimer").textContent = "00:00";
   renderSearchFilterTags();
   switchView("viewSearching");
@@ -867,7 +903,7 @@ function startLobbySearch() {
 function startReconnectMatch(rawCode, note) {
   const cleanCode = normalizeCode(rawCode);
   if (cleanCode.length !== 6) {
-    showToast("Enter a valid 6-character Return Code");
+    showToast("Enter a 6-character Return Code");
     return;
   }
   stopActiveSession(false);
@@ -880,7 +916,7 @@ function startReconnectMatch(rawCode, note) {
   proposalLockUntil = 0;
   searchSeconds = 0;
 
-  document.getElementById("searchingHeadline").textContent = `Waiting on Return Code #${cleanCode}…`;
+  document.getElementById("searchingHeadline").textContent = `Waiting on code #${cleanCode}…`;
   document.getElementById("queueTicketLabel").textContent = `CODE #${cleanCode}`;
   document.getElementById("searchTimer").textContent = "00:00";
   renderSearchFilterTags();
@@ -1242,7 +1278,7 @@ async function finishSession(endedByMe, findNext = false) {
   endedSummary = {
     roomId: room.id,
     returnCode: room.reconnectCode,
-    topic: TOPIC_LABELS[room.topic] || "Any Topic",
+    topic: TOPIC_LABELS[room.topic] || "Open",
     durationSeconds: duration,
     messageCount: count,
     endedByMe,
@@ -1250,8 +1286,8 @@ async function finishSession(endedByMe, findNext = false) {
   };
 
   document.getElementById("endedHeadline").textContent = endedByMe
-    ? "You left the chat"
-    : "Stranger disconnected";
+    ? "You ended the chat."
+    : "Stranger disconnected.";
   document.getElementById("endedReturnCode").textContent = endedSummary.returnCode;
   document.getElementById("statDuration").textContent = formatDuration(duration);
   document.getElementById("statMessages").textContent = String(count);
@@ -1284,36 +1320,28 @@ function updateChatHeaderStatus() {
   const el = document.getElementById("chatSubStatus");
   if (isStrangerTyping) {
     el.textContent = "typing…";
-    el.style.color = "var(--primary)";
+    el.style.color = "var(--accent)";
   } else {
-    const topicLabel = TOPIC_LABELS[activeRoom?.topic] || "Any Topic";
+    const topicLabel = TOPIC_LABELS[activeRoom?.topic] || "Open";
     el.textContent = `${formatDuration(chatSeconds)} · ${topicLabel}`;
     el.style.color = "";
   }
 }
 
 function renderSearchFilterTags() {
-  const wrap = document.getElementById("activeFilterPills");
-  wrap.replaceChildren();
-  const labels = [
-    prefs.region === "BANGLADESH" ? "Bangladesh" : "Global",
-    LANG_LABELS[prefs.language] || "বাংলা / EN",
-    TOPIC_LABELS[prefs.topic] || "Any Topic",
-  ];
-  for (const text of labels) {
-    const span = document.createElement("span");
-    span.className = "filter-tag";
-    span.textContent = text;
-    wrap.appendChild(span);
-  }
+  const summaryEl = document.getElementById("activeFilterSummary");
+  const regionLabel = prefs.region === "BANGLADESH" ? "Bangladesh" : "Global";
+  const langLabel = LANG_LABELS[prefs.language] || "বাংলা / EN";
+  const topicLabel = TOPIC_LABELS[prefs.topic] || "Open";
+  summaryEl.textContent = `${regionLabel}  ·  ${langLabel}  ·  ${topicLabel}`;
 }
 
 function renderMessageNodes(container, messages, includeIntroBanner) {
   container.replaceChildren();
   if (includeIntroBanner) {
     const sys = document.createElement("div");
-    sys.className = "sys-pill";
-    sys.textContent = "🔒 End-to-end encrypted room · Connected with a random stranger. Tap ✨ for an icebreaker!";
+    sys.className = "sys-note";
+    sys.textContent = "You're connected anonymously. Tap + for a starter question.";
     container.appendChild(sys);
   }
   for (const msg of messages) {
@@ -1325,14 +1353,14 @@ function renderMessageNodes(container, messages, includeIntroBanner) {
       span.textContent = msg.text;
       row.appendChild(span);
     } else if (msg.kind === "ICEBREAKER" || msg.kind === "GAME_PROMPT") {
-      const bubble = document.createElement("div");
-      bubble.className = "msg-bubble special";
+      const quote = document.createElement("div");
+      quote.className = "msg-quote";
       const tag = document.createElement("small");
-      tag.textContent = msg.kind === "ICEBREAKER" ? "ICEBREAKER" : "MINI-GAME";
+      tag.textContent = msg.kind === "ICEBREAKER" ? "Prompt" : "Game";
       const body = document.createElement("div");
       body.textContent = msg.text;
-      bubble.append(tag, body);
-      row.appendChild(bubble);
+      quote.append(tag, body);
+      row.appendChild(quote);
     } else {
       const bubble = document.createElement("div");
       bubble.className = "msg-bubble";
@@ -1367,7 +1395,7 @@ function renderMiniGameBanner() {
     return;
   }
   const idx = (activeRoom.gamePromptIndex || 0) % game.prompts.length;
-  document.getElementById("gameBannerTitle").textContent = `${game.emoji} ${game.title.toUpperCase()}`;
+  document.getElementById("gameBannerTitle").textContent = game.title.toUpperCase();
   document.getElementById("gameBannerPrompt").textContent = game.prompts[idx];
   banner.classList.remove("hidden");
 }
@@ -1375,12 +1403,11 @@ function renderMiniGameBanner() {
 async function refreshVaultCounts() {
   savedSessionsCache = await vault.listSessions();
   const count = savedSessionsCache.length;
-  document.getElementById("relayStatusText").textContent = count > 0 ? `🔒 Vault (${count})` : "🔒 Vault";
-  document.getElementById("vaultSubtitle").textContent =
-    count > 0
-      ? `${count} encrypted chat(s) saved in browser storage`
-      : "Messages auto-saved in AES-256 encrypted browser storage";
-  document.getElementById("vaultCountSettingsLabel").textContent = `${count} chat(s) encrypted in IndexedDB`;
+  const navSaved = document.getElementById("navSavedLabel");
+  if (navSaved) {
+    navSaved.textContent = count > 0 ? `Saved (${count})` : "Saved";
+  }
+  document.getElementById("vaultCountSettingsLabel").textContent = `${count} encrypted in browser storage`;
 }
 
 async function openVaultView(initialRoomId = null) {
@@ -1400,8 +1427,9 @@ async function openVaultView(initialRoomId = null) {
 
 function renderVaultList() {
   activeVaultSession = null;
-  document.getElementById("vaultHeaderTitle").textContent = "Secure Web Chat Vault";
+  document.getElementById("vaultListHeader").classList.remove("hidden");
   document.getElementById("vaultDetailPane").classList.add("hidden");
+
   const listPane = document.getElementById("vaultSessionsPane");
   listPane.classList.remove("hidden");
   listPane.replaceChildren();
@@ -1411,28 +1439,26 @@ function renderVaultList() {
 
   if (savedSessionsCache.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "surface-card";
-    empty.style.textAlign = "center";
+    empty.className = "empty-state";
     const title = document.createElement("strong");
     title.textContent = "No saved conversations yet";
     const desc = document.createElement("small");
-    desc.className = "block-muted";
-    desc.textContent = "Start chatting without signup — every message is automatically encrypted and saved right here in your browser.";
+    desc.className = "muted";
+    desc.textContent = "Past chats appear here automatically so you can revisit messages or copy Return Codes.";
     empty.append(title, desc);
     listPane.appendChild(empty);
     return;
   }
 
   for (const sess of savedSessionsCache) {
-    const card = document.createElement("div");
-    card.className = "surface-card";
-    card.style.cursor = "pointer";
+    const row = document.createElement("div");
+    row.className = "vault-card-row";
 
     const top = document.createElement("div");
     top.className = "row-between";
-    const badge = document.createElement("strong");
+    const badge = document.createElement("span");
     badge.className = "mono-accent";
-    badge.textContent = `#${sess.returnCode} · ${TOPIC_LABELS[sess.topic] || "Any Topic"}`;
+    badge.textContent = `#${sess.returnCode} · ${TOPIC_LABELS[sess.topic] || "Open"}`;
     const dateEl = document.createElement("small");
     dateEl.className = "muted";
     dateEl.textContent = new Date(sess.updatedAt || Date.now()).toLocaleString([], {
@@ -1443,27 +1469,31 @@ function renderVaultList() {
     });
     top.append(badge, dateEl);
 
-    const preview = document.createElement("p");
-    preview.style.margin = "8px 0";
+    const preview = document.createElement("div");
     preview.style.fontSize = "0.9rem";
-    preview.textContent = sess.preview || "No messages sent";
+    preview.style.color = "var(--text)";
+    preview.textContent = sess.preview || "No messages exchanged";
 
     const meta = document.createElement("small");
     meta.className = "muted";
     meta.textContent = `${sess.messageCount || 0} msgs · ${formatDuration(sess.durationSeconds || 0)}`;
 
-    card.append(top, preview, meta);
-    card.onclick = () => openVaultDetail(sess);
-    listPane.appendChild(card);
+    row.append(top, preview, meta);
+    row.onclick = async () => {
+      await openVaultDetail(sess);
+      switchView("viewVault");
+    };
+    listPane.appendChild(row);
   }
 }
 
 async function openVaultDetail(sess) {
   activeVaultSession = sess;
-  document.getElementById("vaultHeaderTitle").textContent = `Stranger · #${sess.returnCode}`;
+  document.getElementById("vaultListHeader").classList.add("hidden");
   document.getElementById("vaultSessionsPane").classList.add("hidden");
-  document.getElementById("vaultShredAllBtn").classList.add("hidden");
   document.getElementById("vaultDetailPane").classList.remove("hidden");
+  document.getElementById("vaultHeaderTitle").textContent = `Stranger · #${sess.returnCode}`;
+  document.getElementById("vaultHeaderSub").textContent = `${TOPIC_LABELS[sess.topic] || "Open"} · Saved on browser`;
 
   const msgs = await vault.getMessagesForRoom(sess.roomId);
   const threadBox = document.getElementById("vaultThreadMessages");
@@ -1473,21 +1503,25 @@ async function openVaultDetail(sess) {
 
 function syncLobbyControls() {
   document.documentElement.setAttribute("data-theme", prefs.darkMode ? "dark" : "light");
-  document.getElementById("themeToggleBtn").textContent = prefs.darkMode ? "☀️" : "🌙";
-  document.getElementById("themeModeDesc").textContent = prefs.darkMode
-    ? "Obsidian dark theme active"
-    : "Paper light theme active";
+  const metaTheme = document.getElementById("metaThemeColor");
+  if (metaTheme) metaTheme.setAttribute("content", prefs.darkMode ? "#121110" : "#FAF7F2");
 
-  document.querySelectorAll("#regionOptions .choice-card").forEach((btn) => {
+  document.getElementById("iconSun").classList.toggle("hidden", !prefs.darkMode);
+  document.getElementById("iconMoon").classList.toggle("hidden", prefs.darkMode);
+  document.getElementById("themeModeDesc").textContent = prefs.darkMode
+    ? "Warm charcoal ink"
+    : "Warm alabaster paper";
+
+  document.querySelectorAll("#regionOptions .seg-btn").forEach((btn) => {
     btn.classList.toggle("selected", btn.dataset.region === prefs.region);
   });
-  document.querySelectorAll("#languageOptions .choice-card").forEach((btn) => {
+  document.querySelectorAll("#languageOptions .seg-btn").forEach((btn) => {
     btn.classList.toggle("selected", btn.dataset.lang === prefs.language);
   });
-  document.querySelectorAll("#topicOptions .vibe-chip").forEach((btn) => {
+  document.querySelectorAll("#topicOptions .topic-tile").forEach((btn) => {
     btn.classList.toggle("selected", btn.dataset.topic === prefs.topic);
   });
-  document.querySelectorAll("#wallpaperOptions .wallpaper-card").forEach((btn) => {
+  document.querySelectorAll("#wallpaperOptions .topic-tile").forEach((btn) => {
     btn.classList.toggle("selected", btn.dataset.wp === prefs.wallpaper);
   });
 
@@ -1500,7 +1534,7 @@ function syncLobbyControls() {
   }
 
   document.getElementById("blockedCountLabel").textContent = `${prefs.blockedIds.length} hidden from future matches`;
-  document.getElementById("localCodesCountLabel").textContent = `${prefs.recentCodes.length} saved on this browser`;
+  document.getElementById("localCodesCountLabel").textContent = `${prefs.recentCodes.length} stored on this browser`;
 
   const recentSec = document.getElementById("recentCodesSection");
   const recentList = document.getElementById("recentCodesList");
@@ -1509,8 +1543,15 @@ function syncLobbyControls() {
     recentSec.classList.remove("hidden");
     for (const rc of prefs.recentCodes) {
       const btn = document.createElement("button");
-      btn.className = "vibe-chip";
-      btn.textContent = `#${rc.code} · ${rc.topic}`;
+      btn.type = "button";
+      btn.className = "hairline-item";
+      const codeSpan = document.createElement("span");
+      codeSpan.className = "mono-accent";
+      codeSpan.textContent = `#${rc.code}`;
+      const metaSpan = document.createElement("small");
+      metaSpan.className = "muted";
+      metaSpan.textContent = `${rc.topic} · ${rc.time || ""}`;
+      btn.append(codeSpan, metaSpan);
       btn.onclick = () => {
         document.getElementById("reconnectCodeInput").value = rc.code;
       };
@@ -1528,28 +1569,30 @@ function renderIcebreakerModal() {
   list.replaceChildren();
 
   for (const packName of Object.keys(ICEBREAKER_PACKS)) {
-    const chip = document.createElement("button");
-    chip.className = `vibe-chip ${packName === activeIcebreakerPack ? "selected" : ""}`;
-    chip.textContent = packName;
-    chip.onclick = () => {
+    const seg = document.createElement("button");
+    seg.type = "button";
+    seg.className = `seg-btn ${packName === activeIcebreakerPack ? "selected" : ""}`;
+    seg.textContent = packName;
+    seg.onclick = () => {
       activeIcebreakerPack = packName;
       renderIcebreakerModal();
     };
-    packChips.appendChild(chip);
+    packChips.appendChild(seg);
   }
 
   for (const q of ICEBREAKER_PACKS[activeIcebreakerPack] || []) {
-    const card = document.createElement("button");
-    card.className = "list-card";
-    const body = document.createElement("div");
-    body.className = "list-card-body";
-    const strong = document.createElement("strong");
-    strong.textContent = q;
-    body.appendChild(strong);
-    const arrow = document.createElement("span");
-    arrow.textContent = "➤";
-    card.append(body, arrow);
-    card.onclick = () => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "hairline-item";
+    const text = document.createElement("span");
+    text.style.fontSize = "0.92rem";
+    if (activeIcebreakerPack === "Bangla") text.className = "bn-font";
+    text.textContent = q;
+    const action = document.createElement("small");
+    action.className = "mono-accent";
+    action.textContent = "Send";
+    item.append(text, action);
+    item.onclick = () => {
       document.getElementById("icebreakerModal").classList.add("hidden");
       if (activeRoom) {
         sendChatMessage(q, "ICEBREAKER");
@@ -1557,30 +1600,32 @@ function renderIcebreakerModal() {
         startLobbySearch();
       }
     };
-    list.appendChild(card);
+    list.appendChild(item);
   }
 
   const gamesPane = document.getElementById("gamesTabPane");
   gamesPane.replaceChildren();
   for (const [key, game] of Object.entries(MINI_GAMES)) {
-    const card = document.createElement("button");
-    card.className = "list-card";
-    const icon = document.createElement("div");
-    icon.className = "list-card-icon amber";
-    icon.textContent = game.emoji;
-    const body = document.createElement("div");
-    body.className = "list-card-body";
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "hairline-item";
+    const left = document.createElement("div");
     const title = document.createElement("strong");
+    title.className = "row-title";
     title.textContent = game.title;
     const sub = document.createElement("small");
+    sub.className = "block-muted";
     sub.textContent = game.subtitle;
-    body.append(title, sub);
-    card.append(icon, body);
-    card.onclick = () => {
+    left.append(title, sub);
+    const action = document.createElement("small");
+    action.className = "mono-accent";
+    action.textContent = "Start";
+    item.append(left, action);
+    item.onclick = () => {
       document.getElementById("icebreakerModal").classList.add("hidden");
       if (activeRoom) {
         syncGameBanner(key, 0);
-        sendChatMessage(`${game.emoji} ${game.title}: ${game.prompts[0]}`, "GAME_PROMPT");
+        sendChatMessage(`${game.title}: ${game.prompts[0]}`, "GAME_PROMPT");
       } else {
         prefs.topic = "GAMES";
         savePrefs();
@@ -1588,7 +1633,7 @@ function renderIcebreakerModal() {
         startLobbySearch();
       }
     };
-    gamesPane.appendChild(card);
+    gamesPane.appendChild(item);
   }
 }
 
@@ -1597,10 +1642,15 @@ function renderReportReasons() {
   list.replaceChildren();
   for (const r of REPORT_REASONS) {
     const btn = document.createElement("button");
-    btn.className = `choice-card ${r.id === selectedReportReason ? "selected" : ""}`;
-    btn.style.justifyContent = "flex-start";
-    btn.style.padding = "0 14px";
-    btn.textContent = r.label;
+    btn.type = "button";
+    btn.className = "hairline-item";
+    const label = document.createElement("span");
+    label.style.fontSize = "0.9rem";
+    label.textContent = r.label;
+    const mark = document.createElement("span");
+    mark.className = "mono-accent";
+    mark.textContent = r.id === selectedReportReason ? "●" : "";
+    btn.append(label, mark);
     btn.onclick = () => {
       selectedReportReason = r.id;
       renderReportReasons();
@@ -1610,7 +1660,7 @@ function renderReportReasons() {
 }
 
 // ============================================================================
-// 7. EVENT LISTENERS & WALLPAPER CANVAS
+// 7. EVENT LISTENERS & SUBTLE BACKDROP CANVAS
 // ============================================================================
 document.getElementById("brandHomeBtn").onclick = () => {
   if (activeTicketId) cancelSearch();
@@ -1629,34 +1679,37 @@ document.getElementById("settingsThemeBtn").onclick = () => {
   syncLobbyControls();
 };
 
-document.getElementById("settingsBtn").onclick = () => switchView("viewSettings");
-document.getElementById("settingsBackBtn").onclick = () => switchView("viewHome");
+// Bottom Tab Navigation
+document.querySelectorAll("#bottomNav .nav-tab").forEach((btn) => {
+  btn.onclick = () => {
+    const target = btn.dataset.nav;
+    if (target === "viewVault") {
+      openVaultView();
+    } else {
+      switchView(target);
+    }
+  };
+});
 
-document.getElementById("topVaultBtn").onclick = () => {
-  if (!activeRoom) openVaultView();
-};
-document.getElementById("openVaultBtn").onclick = () => openVaultView();
 document.getElementById("settingsOpenVaultBtn").onclick = () => openVaultView();
 
 document.getElementById("vaultBackBtn").onclick = () => {
-  if (activeVaultSession) {
-    renderVaultList();
-  } else {
-    switchView("viewHome");
-  }
+  renderVaultList();
+  switchView("viewVault");
 };
 
 document.getElementById("vaultShredAllBtn").onclick = async () => {
   await vault.shredAll();
   await refreshVaultCounts();
   renderVaultList();
-  showToast("Secure Web Chat Vault wiped clean");
+  switchView("viewVault");
+  showToast("All saved chats cleared");
 };
 
 document.getElementById("shredVaultSettingsBtn").onclick = async () => {
   await vault.shredAll();
   await refreshVaultCounts();
-  showToast("Secure Web Chat Vault wiped clean");
+  showToast("All saved chats cleared");
 };
 
 document.getElementById("vaultDeleteSingleBtn").onclick = async () => {
@@ -1664,16 +1717,19 @@ document.getElementById("vaultDeleteSingleBtn").onclick = async () => {
   await vault.deleteSession(activeVaultSession.roomId);
   await refreshVaultCounts();
   renderVaultList();
-  showToast("Encrypted chat deleted");
+  switchView("viewVault");
+  showToast("Saved chat deleted");
 };
 
 document.getElementById("vaultReconnectBtn").onclick = () => {
   if (!activeVaultSession) return;
-  document.getElementById("reconnectCodeInput").value = activeVaultSession.returnCode;
+  const code = activeVaultSession.returnCode;
+  activeVaultSession = null;
+  document.getElementById("reconnectCodeInput").value = code;
   switchView("viewReconnect");
 };
 
-document.querySelectorAll("#regionOptions .choice-card").forEach((btn) => {
+document.querySelectorAll("#regionOptions .seg-btn").forEach((btn) => {
   btn.onclick = () => {
     prefs.region = btn.dataset.region;
     savePrefs();
@@ -1681,7 +1737,7 @@ document.querySelectorAll("#regionOptions .choice-card").forEach((btn) => {
   };
 });
 
-document.querySelectorAll("#languageOptions .choice-card").forEach((btn) => {
+document.querySelectorAll("#languageOptions .seg-btn").forEach((btn) => {
   btn.onclick = () => {
     prefs.language = btn.dataset.lang;
     savePrefs();
@@ -1689,7 +1745,7 @@ document.querySelectorAll("#languageOptions .choice-card").forEach((btn) => {
   };
 });
 
-document.querySelectorAll("#topicOptions .vibe-chip").forEach((btn) => {
+document.querySelectorAll("#topicOptions .topic-tile").forEach((btn) => {
   btn.onclick = () => {
     prefs.topic = btn.dataset.topic;
     savePrefs();
@@ -1697,7 +1753,7 @@ document.querySelectorAll("#topicOptions .vibe-chip").forEach((btn) => {
   };
 });
 
-document.querySelectorAll("#wallpaperOptions .wallpaper-card").forEach((btn) => {
+document.querySelectorAll("#wallpaperOptions .topic-tile").forEach((btn) => {
   btn.onclick = () => {
     prefs.wallpaper = btn.dataset.wp;
     savePrefs();
@@ -1711,8 +1767,6 @@ document.getElementById("cancelSearchBtn").onclick = () => {
   switchView("viewHome");
 };
 
-document.getElementById("openReconnectBtn").onclick = () => switchView("viewReconnect");
-document.getElementById("reconnectBackBtn").onclick = () => switchView("viewHome");
 document.getElementById("submitReconnectBtn").onclick = () => {
   const code = document.getElementById("reconnectCodeInput").value;
   const note = document.getElementById("reconnectNoteInput").value;
@@ -1723,6 +1777,10 @@ document.getElementById("submitReconnectBtn").onclick = () => {
 document.getElementById("composerForm").onsubmit = (e) => {
   e.preventDefault();
   sendChatMessage();
+};
+
+document.getElementById("toggleReactionsBtn").onclick = () => {
+  document.getElementById("reactionStrip").classList.toggle("hidden");
 };
 
 document.getElementById("messageInput").addEventListener("input", (e) => {
@@ -1754,8 +1812,11 @@ document.getElementById("messageInput").addEventListener("input", (e) => {
   }
 });
 
-document.querySelectorAll("#reactionStrip .react-chip").forEach((btn) => {
-  btn.onclick = () => sendChatMessage(btn.dataset.emoji, "REACTION");
+document.querySelectorAll("#reactionStrip .react-btn").forEach((btn) => {
+  btn.onclick = () => {
+    sendChatMessage(btn.dataset.emoji, "REACTION");
+    document.getElementById("reactionStrip").classList.add("hidden");
+  };
 });
 
 document.getElementById("leaveChatBtn").onclick = () => finishSession(true, false);
@@ -1767,19 +1828,19 @@ document.getElementById("nextGamePromptBtn").onclick = () => {
   if (!game) return;
   const nextIdx = ((activeRoom.gamePromptIndex || 0) + 1) % game.prompts.length;
   syncGameBanner(activeRoom.activeGame, nextIdx);
-  sendChatMessage(`${game.emoji} ${game.prompts[nextIdx]}`, "GAME_PROMPT");
+  sendChatMessage(game.prompts[nextIdx], "GAME_PROMPT");
 };
 
 document.getElementById("closeGameBannerBtn").onclick = () => syncGameBanner("NONE", 0);
 
-//Ended view buttons
+// Ended view buttons
 document.getElementById("copyReturnCodeBtn").onclick = async () => {
   if (!endedSummary?.returnCode) return;
   try {
     await navigator.clipboard.writeText(endedSummary.returnCode);
-    showToast("Return Code copied!");
+    showToast("Code copied");
   } catch {
-    showToast(`Return Code: ${endedSummary.returnCode}`);
+    showToast(`Code: ${endedSummary.returnCode}`);
   }
 };
 document.getElementById("endedNextBtn").onclick = () => startLobbySearch();
@@ -1792,7 +1853,7 @@ document.getElementById("endedReconnectBtn").onclick = () => {
 };
 document.getElementById("endedHomeBtn").onclick = () => switchView("viewHome");
 
-// Icebreaker modal
+// Icebreaker sheet
 document.getElementById("openIcebreakersLobbyBtn").onclick = () => {
   renderIcebreakerModal();
   document.getElementById("icebreakerModal").classList.remove("hidden");
@@ -1804,17 +1865,17 @@ document.getElementById("chatIcebreakerBtn").onclick = () => {
 document.getElementById("closeIcebreakerModalBtn").onclick = () =>
   document.getElementById("icebreakerModal").classList.add("hidden");
 
-document.querySelectorAll(".tab-bar .tab-btn").forEach((btn) => {
+document.querySelectorAll(".modal-header .tab-btn").forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll(".tab-bar .tab-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
+    document.querySelectorAll(".modal-header .tab-btn").forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
     const isGames = btn.dataset.tab === "games";
     document.getElementById("icebreakersTabPane").classList.toggle("hidden", isGames);
     document.getElementById("gamesTabPane").classList.toggle("hidden", !isGames);
   };
 });
 
-// Report modal
+// Report sheet
 document.getElementById("reportChatBtn").onclick = () => {
   renderReportReasons();
   document.getElementById("reportModal").classList.remove("hidden");
@@ -1835,7 +1896,7 @@ document.getElementById("confirmReportBtn").onclick = () => {
     savePrefs();
     syncLobbyControls();
   }
-  showToast("Safety report logged. Stranger blocked on this browser.");
+  showToast("Reported & blocked on this browser");
   if (alsoBlock && activeRoom) {
     finishSession(true, true);
   }
@@ -1846,29 +1907,29 @@ document.getElementById("clearBlockedBtn").onclick = () => {
   prefs.blockedIds = [];
   savePrefs();
   syncLobbyControls();
-  showToast("Blocked list cleared");
+  showToast("Blocked list reset");
 };
 document.getElementById("clearCodesBtn").onclick = () => {
   prefs.recentCodes = [];
   savePrefs();
   syncLobbyControls();
-  showToast("Local Return Codes cleared");
+  showToast("Recent codes cleared");
 };
 document.getElementById("rotateAnonIdBtn").onclick = () => {
   prefs.anonId = `anon_${randomHex(16)}`;
   savePrefs();
   initRelay();
-  showToast("Fresh anonymous session ID generated");
+  showToast("Anonymous session ID reset");
 };
 
 function startWallpaperCanvas() {
   const canvas = document.getElementById("wallpaperCanvas");
   const ctx = canvas.getContext("2d");
-  const drops = Array.from({ length: 30 }, (_, i) => ({
+  const drops = Array.from({ length: 24 }, (_, i) => ({
     x: ((i * 37) % 100) / 100,
     y: ((i * 53) % 100) / 100,
-    len: 16 + (i % 4) * 8,
-    speed: 0.002 + (i % 3) * 0.001,
+    len: 14 + (i % 4) * 7,
+    speed: 0.0016 + (i % 3) * 0.0008,
   }));
 
   function resize() {
@@ -1881,27 +1942,27 @@ function startWallpaperCanvas() {
   function frame() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (prefs.wallpaper === "DHAKA_RAIN") {
-      ctx.strokeStyle = "rgba(16, 185, 129, 0.16)";
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(226, 109, 75, 0.1)";
+      ctx.lineWidth = 1.2;
       for (const d of drops) {
         d.y = (d.y + d.speed) % 1;
         const px = d.x * canvas.width;
         const py = d.y * canvas.height;
         ctx.beginPath();
         ctx.moveTo(px, py);
-        ctx.lineTo(px - 5, py + d.len);
+        ctx.lineTo(px - 4, py + d.len);
         ctx.stroke();
       }
     } else if (prefs.wallpaper === "EMERALD_GLOW") {
       const grad = ctx.createRadialGradient(
         canvas.width * 0.5,
-        canvas.height * 0.2,
+        canvas.height * 0.15,
         20,
         canvas.width * 0.5,
-        canvas.height * 0.3,
+        canvas.height * 0.25,
         canvas.width * 0.75
       );
-      grad.addColorStop(0, "rgba(16, 185, 129, 0.12)");
+      grad.addColorStop(0, "rgba(226, 109, 75, 0.08)");
       grad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
