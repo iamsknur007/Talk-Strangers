@@ -303,15 +303,29 @@ function initFirebaseFromStoredConfig() {
 }
 
 async function autoDiscoverFirebaseConfig() {
-  const candidates = ["./google-services.json", "../app/google-services.json"];
+  const candidates = [
+    new URL("./firebase-config.json", import.meta.url).href,
+    new URL("./google-services.json", import.meta.url).href,
+    new URL("../app/google-services.json", import.meta.url).href,
+  ];
   for (const url of candidates) {
     try {
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) continue;
       const json = await res.json();
-      const projectId = json?.project_info?.project_id || DEFAULT_PROJECT_ID;
+      if (json?.apiKey) {
+        const cfg = {
+          apiKey: json.apiKey,
+          projectId: json.projectId || DEFAULT_PROJECT_ID,
+          authDomain: json.authDomain || `${json.projectId || DEFAULT_PROJECT_ID}.firebaseapp.com`,
+          databaseId: json.databaseId || DEFAULT_DB_ID,
+        };
+        localStorage.setItem(STORAGE_FB_KEY, JSON.stringify(cfg));
+        return initFirebaseFromStoredConfig();
+      }
+      const projectId = json?.project_info?.project_id;
       const apiKey = json?.client?.[0]?.api_key?.[0]?.current_key || "";
-      if (apiKey) {
+      if (apiKey && projectId && projectId !== "remixed-project-id") {
         const cfg = {
           apiKey,
           projectId,
