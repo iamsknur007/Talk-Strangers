@@ -302,12 +302,41 @@ function initFirebaseFromStoredConfig() {
   }
 }
 
+async function autoDiscoverFirebaseConfig() {
+  const candidates = ["./google-services.json", "../app/google-services.json"];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const projectId = json?.project_info?.project_id || DEFAULT_PROJECT_ID;
+      const apiKey = json?.client?.[0]?.api_key?.[0]?.current_key || "";
+      if (apiKey) {
+        const cfg = {
+          apiKey,
+          projectId,
+          authDomain: `${projectId}.firebaseapp.com`,
+          databaseId: DEFAULT_DB_ID,
+        };
+        localStorage.setItem(STORAGE_FB_KEY, JSON.stringify(cfg));
+        return initFirebaseFromStoredConfig();
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+  return false;
+}
+
 async function triggerGoogleSignIn(afterAction = null) {
   if (!auth) {
-    pendingAction = afterAction;
-    document.getElementById("apiModal").classList.remove("hidden");
-    showToast("Load google-services.json or paste API key first");
-    return;
+    const autoConnected = await autoDiscoverFirebaseConfig();
+    if (!autoConnected || !auth) {
+      pendingAction = afterAction;
+      document.getElementById("apiModal").classList.remove("hidden");
+      showToast("Load google-services.json or paste API key first");
+      return;
+    }
   }
   try {
     pendingAction = afterAction;
@@ -316,7 +345,13 @@ async function triggerGoogleSignIn(afterAction = null) {
     showToast("Verified! Identity hidden as Stranger.");
   } catch (err) {
     pendingAction = null;
-    showError(err.message || "Google Sign-In cancelled or blocked by popup settings.");
+    if (err?.code === "auth/unauthorized-domain") {
+      showError(
+        `Add "${window.location.hostname}" in Firebase Console → Authentication → Settings → Authorized domains (project ${DEFAULT_PROJECT_ID}) to enable Google Sign-In.`
+      );
+    } else {
+      showError(err.message || "Google Sign-In cancelled or blocked by popup settings.");
+    }
   }
 }
 
@@ -1272,4 +1307,6 @@ document.getElementById("saveApiConfigBtn").onclick = () => {
 // Boot
 syncLobbyControls();
 startWallpaperCanvas();
-initFirebaseFromStoredConfig();
+if (!initFirebaseFromStoredConfig()) {
+  autoDiscoverFirebaseConfig();
+}
