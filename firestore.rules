@@ -1,0 +1,330 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRegion(val) {
+      return val is string && val in ['BANGLADESH', 'GLOBAL'];
+    }
+
+    function isValidLanguage(val) {
+      return val is string && val in ['ENGLISH', 'BANGLA', 'BOTH'];
+    }
+
+    function isValidTopic(val) {
+      return val is string && val in ['ANY', 'NIGHT_OWL', 'CHAI_TALK', 'ADVICE', 'GAMES', 'MUSIC'];
+    }
+
+    function isValidTheme(val) {
+      return val is string && val in ['DARK', 'LIGHT'];
+    }
+
+    function isValidWallpaper(val) {
+      return val is string && val in ['OBSIDIAN', 'DHAKA_RAIN', 'EMERALD_GLOW', 'MINIMAL'];
+    }
+
+    function isValidGame(val) {
+      return val is string && val in ['NONE', 'WOULD_YOU_RATHER', 'TRUTH_DARE', 'RAPID_FIRE', 'EMOJI_GUESS'];
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidReturnCode(val) {
+      return val is string && val.size() == 6 && val.matches('^[A-Z0-9]{6}$');
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidRegion(data.region) &&
+             isValidLanguage(data.language) &&
+             isValidTheme(data.themeMode) &&
+             isValidWallpaper(data.wallpaperId) &&
+             data.totalChats is int && data.totalChats >= 0 && data.totalChats <= 1000000 &&
+             (!('activeRoomId' in data) || data.activeRoomId == null || (data.activeRoomId is string && data.activeRoomId.size() <= 128)) &&
+             data.blockedUids is list && data.blockedUids.size() <= 100 &&
+             (data.blockedUids.size() == 0 || data.blockedUids[0] is string) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMatchTicket(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 12 &&
+             isValidRegion(data.region) &&
+             isValidLanguage(data.language) &&
+             isValidTopic(data.topic) &&
+             data.status is string && data.status in ['WAITING', 'MATCHED', 'CANCELLED'] &&
+             (!('roomId' in data) || data.roomId == null || (data.roomId is string && data.roomId.size() <= 128)) &&
+             (!('matchedWith' in data) || data.matchedWith == null || (data.matchedWith is string && data.matchedWith.size() <= 128)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoom(data) {
+      return data.participantUids is list && data.participantUids.size() == 2 &&
+             data.participantUids[0] is string && data.participantUids[0].size() >= 1 && data.participantUids[0].size() <= 128 &&
+             data.participantUids[1] is string && data.participantUids[1].size() >= 1 && data.participantUids[1].size() <= 128 &&
+             data.participantUids[0] != data.participantUids[1] &&
+             data.status is string && data.status in ['ACTIVE', 'ENDED'] &&
+             (!('endedBy' in data) || data.endedBy == null || (data.endedBy is string && data.endedBy.size() <= 128)) &&
+             isValidRegion(data.region) &&
+             isValidLanguage(data.language) &&
+             isValidTopic(data.topic) &&
+             isValidReturnCode(data.reconnectCode) &&
+             (!('typingUid' in data) || data.typingUid == null || (data.typingUid is string && data.typingUid.size() <= 128)) &&
+             isValidGame(data.activeGame) &&
+             data.gamePromptIndex is int && data.gamePromptIndex >= 0 && data.gamePromptIndex <= 500 &&
+             data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMessage(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             data.participantUids[0] is string && data.participantUids[1] is string &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             data.kind is string && data.kind in ['TEXT', 'ICEBREAKER', 'GAME_PROMPT', 'SYSTEM', 'REACTION'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidReconnectRequest(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             isValidReturnCode(data.code) &&
+             data.note is string && data.note.size() >= 1 && data.note.size() <= 200 &&
+             data.status is string && data.status in ['OPEN', 'MATCHED', 'CLOSED'] &&
+             (!('roomId' in data) || data.roomId == null || (data.roomId is string && data.roomId.size() <= 128)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReport(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             (!('reportedUid' in data) || data.reportedUid == null || (data.reportedUid is string && data.reportedUid.size() <= 128)) &&
+             data.reason is string && data.reason in ['HARASSMENT', 'SPAM', 'INAPPROPRIATE', 'SCAM', 'UNDERAGE', 'OTHER'] &&
+             data.details is string && data.details.size() <= 400 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- 1. Private User Preferences & Safety ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'region', 'language', 'themeMode', 'wallpaperId', 'totalChats', 'blockedUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'region', 'language', 'themeMode', 'wallpaperId', 'totalChats', 'activeRoomId', 'blockedUids', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['region', 'language', 'themeMode', 'wallpaperId', 'totalChats', 'activeRoomId', 'blockedUids', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. Anonymous Matchmaking Queue ---
+    match /matchmaking/{ticketId} {
+      allow get: if isSignedIn() &&
+                    isValidId(ticketId) &&
+                    (existing().ownerId == request.auth.uid || existing().status == 'WAITING' || existing().matchedWith == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.status == 'WAITING' || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(ticketId) &&
+                       isValidMatchTicket(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().status == 'WAITING' &&
+                       !('roomId' in incoming()) &&
+                       !('matchedWith' in incoming()) &&
+                       incoming().keys().hasAll(['ownerId', 'ticketCode', 'region', 'language', 'topic', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'ticketCode', 'region', 'language', 'topic', 'status', 'roomId', 'matchedWith', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(ticketId) &&
+                       isValidMatchTicket(incoming()) &&
+                       existing().status == 'WAITING' &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().region == existing().region &&
+                       incoming().language == existing().language &&
+                       incoming().topic == existing().topic &&
+                       incoming().ticketCode == existing().ticketCode &&
+                       (
+                         // Action: Owner cancels search
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().status == 'CANCELLED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Action: Peer claims waiting ticket to form a room
+                         (existing().ownerId != request.auth.uid &&
+                          incoming().status == 'MATCHED' &&
+                          incoming().matchedWith == request.auth.uid &&
+                          ('roomId' in incoming()) && incoming().roomId is string && incoming().roomId.size() >= 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roomId', 'matchedWith', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(ticketId) && existing().ownerId == request.auth.uid;
+    }
+
+    // --- 3. Ephemeral 1-on-1 Chat Rooms ---
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) && (request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidRoom(incoming()) &&
+                       (request.auth.uid in incoming().participantUids) &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().messageCount == 0 &&
+                       incoming().keys().hasAll(['participantUids', 'status', 'region', 'language', 'topic', 'reconnectCode', 'activeGame', 'gamePromptIndex', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['participantUids', 'status', 'endedBy', 'region', 'language', 'topic', 'reconnectCode', 'typingUid', 'activeGame', 'gamePromptIndex', 'messageCount', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidRoom(incoming()) &&
+                       (request.auth.uid in existing().participantUids) &&
+                       existing().status == 'ACTIVE' &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().reconnectCode == existing().reconnectCode &&
+                       incoming().region == existing().region &&
+                       incoming().language == existing().language &&
+                       incoming().topic == existing().topic &&
+                       (
+                         // Action: Update typing indicator
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['typingUid', 'updatedAt'])) ||
+                         // Action: Switch or advance mini-game
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['activeGame', 'gamePromptIndex', 'updatedAt'])) ||
+                         // Action: Increment message count when sending message
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['messageCount', 'typingUid', 'updatedAt'])) ||
+                         // Action: End conversation (Next / Leave)
+                         (incoming().status == 'ENDED' &&
+                          incoming().endedBy == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'typingUid', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       (request.auth.uid in existing().participantUids) &&
+                       existing().status == 'ENDED';
+
+      // --- 4. Ephemeral Chat Messages Subcollection ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidId(roomId) &&
+                      isValidId(messageId) &&
+                      (request.auth.uid in existing().participantUids);
+
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         isValidMessage(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         (request.auth.uid in incoming().participantUids) &&
+                         incoming().keys().hasAll(['senderId', 'participantUids', 'text', 'kind', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'participantUids', 'text', 'kind', 'createdAt']) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'ACTIVE' &&
+                         incoming().participantUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.participantUids;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         (request.auth.uid in existing().participantUids);
+      }
+    }
+
+    // --- 5. Lost Someone? Find (Reconnect Requests) ---
+    match /reconnect_requests/{requestId} {
+      allow get: if isSignedIn() &&
+                    isValidId(requestId) &&
+                    (existing().senderId == request.auth.uid || existing().status == 'OPEN');
+
+      allow list: if isSignedIn() && resource.data.senderId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       isValidReconnectRequest(incoming()) &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll(['senderId', 'code', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['senderId', 'code', 'note', 'status', 'roomId', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       isValidReconnectRequest(incoming()) &&
+                       existing().status == 'OPEN' &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().code == existing().code &&
+                       incoming().note == existing().note &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action: Sender closes request
+                         (existing().senderId == request.auth.uid &&
+                          incoming().status == 'CLOSED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Action: Lost stranger accepts request
+                         (existing().senderId != request.auth.uid &&
+                          incoming().status == 'MATCHED' &&
+                          ('roomId' in incoming()) && incoming().roomId is string && incoming().roomId.size() >= 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roomId', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(requestId) && existing().senderId == request.auth.uid;
+    }
+
+    // --- 6. Immutable Safety Reports ---
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.reporterId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isValidReport(incoming()) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().keys().hasAll(['reporterId', 'roomId', 'reason', 'details', 'createdAt']) &&
+                       incoming().keys().hasOnly(['reporterId', 'roomId', 'reportedUid', 'reason', 'details', 'createdAt']);
+
+      allow update, delete: if false;
+    }
+  }
+}

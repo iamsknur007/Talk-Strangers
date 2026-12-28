@@ -1,0 +1,129 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private preferences and safety settings for an authenticated user. Never exposed to strangers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Matches Firebase Auth UID." },
+        "region": { "type": "string", "enum": ["BANGLADESH", "GLOBAL"], "description": "Preferred matchmaking region." },
+        "language": { "type": "string", "enum": ["ENGLISH", "BANGLA", "BOTH"], "description": "Preferred chat language." },
+        "themeMode": { "type": "string", "enum": ["DARK", "LIGHT"], "description": "App display theme." },
+        "wallpaperId": { "type": "string", "enum": ["OBSIDIAN", "DHAKA_RAIN", "EMERALD_GLOW", "MINIMAL"], "description": "Chat wallpaper style." },
+        "totalChats": { "type": "integer", "description": "Count of completed or started stranger chats." },
+        "activeRoomId": { "type": "string", "description": "Optional current active room ID." },
+        "blockedUids": { "type": "array", "description": "Bounded list of blocked anonymous UIDs (max 100)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "region", "language", "themeMode", "wallpaperId", "totalChats", "blockedUids", "createdAt", "updatedAt"]
+    },
+    "MatchTicket": {
+      "title": "MatchTicket",
+      "description": "Anonymous real-time matchmaking ticket with zero PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Creator Firebase Auth UID." },
+        "ticketCode": { "type": "string", "description": "Short anonymous display code." },
+        "region": { "type": "string", "enum": ["BANGLADESH", "GLOBAL"] },
+        "language": { "type": "string", "enum": ["ENGLISH", "BANGLA", "BOTH"] },
+        "topic": { "type": "string", "enum": ["ANY", "NIGHT_OWL", "CHAI_TALK", "ADVICE", "GAMES", "MUSIC"] },
+        "status": { "type": "string", "enum": ["WAITING", "MATCHED", "CANCELLED"] },
+        "roomId": { "type": "string", "description": "Assigned chat room ID once matched." },
+        "matchedWith": { "type": "string", "description": "Matched peer UID once claimed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "ticketCode", "region", "language", "topic", "status", "createdAt", "updatedAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Ephemeral 1-on-1 anonymous chat session room.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array", "description": "Exactly 2 participant UIDs." },
+        "status": { "type": "string", "enum": ["ACTIVE", "ENDED"] },
+        "endedBy": { "type": "string", "description": "UID of participant who ended the chat." },
+        "region": { "type": "string", "enum": ["BANGLADESH", "GLOBAL"] },
+        "language": { "type": "string", "enum": ["ENGLISH", "BANGLA", "BOTH"] },
+        "topic": { "type": "string", "enum": ["ANY", "NIGHT_OWL", "CHAI_TALK", "ADVICE", "GAMES", "MUSIC"] },
+        "reconnectCode": { "type": "string", "description": "6-character anonymous Return Code for Lost Someone? Find." },
+        "typingUid": { "type": "string", "description": "Optional UID currently typing." },
+        "activeGame": { "type": "string", "enum": ["NONE", "WOULD_YOU_RATHER", "TRUTH_DARE", "RAPID_FIRE", "EMOJI_GUESS"] },
+        "gamePromptIndex": { "type": "integer", "description": "Current prompt index in mini-game." },
+        "messageCount": { "type": "integer", "description": "Total messages sent in session." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["participantUids", "status", "region", "language", "topic", "reconnectCode", "activeGame", "gamePromptIndex", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Ephemeral message inside a chat room. Denormalizes participantUids for fast rule checks.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Author Firebase Auth UID." },
+        "participantUids": { "type": "array", "description": "Exactly 2 participant UIDs matching parent room." },
+        "text": { "type": "string", "description": "Message body (1..1000 chars)." },
+        "kind": { "type": "string", "enum": ["TEXT", "ICEBREAKER", "GAME_PROMPT", "SYSTEM", "REACTION"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["senderId", "participantUids", "text", "kind", "createdAt"]
+    },
+    "ReconnectRequest": {
+      "title": "ReconnectRequest",
+      "description": "Private reconnect request using an anonymous 6-character Return Code.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Requester UID." },
+        "code": { "type": "string", "description": "6-character uppercase Return Code." },
+        "note": { "type": "string", "description": "Short message for the lost stranger (1..200 chars)." },
+        "status": { "type": "string", "enum": ["OPEN", "MATCHED", "CLOSED"] },
+        "roomId": { "type": "string", "description": "Optional reconnected room ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["senderId", "code", "note", "status", "createdAt", "updatedAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Immutable safety report submitted by a user from an anonymous chat.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "description": "Reporting user UID." },
+        "roomId": { "type": "string", "description": "Room ID associated with the report." },
+        "reportedUid": { "type": "string", "description": "Optional reported peer UID." },
+        "reason": { "type": "string", "enum": ["HARASSMENT", "SPAM", "INAPPROPRIATE", "SCAM", "UNDERAGE", "OTHER"] },
+        "details": { "type": "string", "description": "Optional context (0..400 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["reporterId", "roomId", "reason", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only preferences, theme, region, language, and blocked UIDs."
+    },
+    "/matchmaking/{ticketId}": {
+      "schema": { "$ref": "MatchTicket" },
+      "description": "Anonymous matchmaking queue tickets for instant 1-on-1 pairing."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "ChatRoom" },
+      "description": "Active and recently ended ephemeral 1-on-1 stranger chat rooms."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Messages inside an ephemeral 1-on-1 chat room."
+    },
+    "/reconnect_requests/{requestId}": {
+      "schema": { "$ref": "ReconnectRequest" },
+      "description": "Lost Someone? Find private reconnect requests by 6-char Return Code."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "SafetyReport" },
+      "description": "Immutable user safety reports."
+    }
+  }
+}

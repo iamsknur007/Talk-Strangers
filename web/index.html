@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Talk Stranges — Anonymous 1-on-1 Chat (BD &amp; Global)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="brand" id="brandHomeBtn" role="button" tabindex="0" aria-label="Talk Stranges Home">
+        <span class="pulse-dot"></span>
+        <span class="brand-name">talk stranges</span>
+        <span class="brand-badge">BD</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="apiConfigBtn" class="icon-pill" title="Firebase API Connection">
+          <span id="apiStatusDot" class="status-dot"></span>
+          <span id="apiStatusText">API</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn" aria-label="Toggle theme">☀️</button>
+        <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙️</button>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="error-banner hidden" role="alert"></div>
+
+    <!-- VIEW 1: HOME LOBBY -->
+    <main id="viewHome" class="view active">
+      <section class="hero-card">
+        <div class="hero-glow"></div>
+        <div class="hero-top">
+          <span class="hero-tag">ANONYMOUS 1-ON-1 · ANDROID &amp; WEB</span>
+          <span id="totalChatsBadge" class="chats-pill hidden">0 chats</span>
+        </div>
+        <h1>Meet someone random tonight.</h1>
+        <p class="hero-bn">নিজের পরিচয় ছাড়াই নতুন কারো সাথে কথা বলুন</p>
+      </section>
+
+      <section class="option-group">
+        <label class="section-label">🌐 MATCH REGION</label>
+        <div class="grid-2" id="regionOptions">
+          <button class="choice-card selected" data-region="BANGLADESH">🇧🇩 <span>Bangladesh</span></button>
+          <button class="choice-card" data-region="GLOBAL">🌍 <span>Global</span></button>
+        </div>
+      </section>
+
+      <section class="option-group">
+        <label class="section-label">🈯 LANGUAGE</label>
+        <div class="grid-3" id="languageOptions">
+          <button class="choice-card selected" data-lang="BOTH"><span class="bn-font">বাংলা / EN</span></button>
+          <button class="choice-card" data-lang="BANGLA"><span class="bn-font">বাংলা</span></button>
+          <button class="choice-card" data-lang="ENGLISH"><span>English</span></button>
+        </div>
+      </section>
+
+      <section class="option-group">
+        <label class="section-label">✨ CONVERSATION VIBE</label>
+        <div class="chip-scroll" id="topicOptions">
+          <button class="vibe-chip selected" data-topic="ANY">✨ Any Topic</button>
+          <button class="vibe-chip" data-topic="NIGHT_OWL">🌙 Night Owl</button>
+          <button class="vibe-chip" data-topic="CHAI_TALK">☕ Chai Talk</button>
+          <button class="vibe-chip" data-topic="ADVICE">💬 Advice</button>
+          <button class="vibe-chip" data-topic="GAMES">🎲 Games</button>
+          <button class="vibe-chip" data-topic="MUSIC">🎧 Music</button>
+        </div>
+      </section>
+
+      <button id="startChatBtn" class="primary-cta">
+        <span>💬 Start Chatting</span>
+        <span class="cta-arrow">→</span>
+      </button>
+
+      <div class="action-cards">
+        <button id="openIcebreakersLobbyBtn" class="list-card">
+          <div class="list-card-icon emerald">✨</div>
+          <div class="list-card-body">
+            <strong>Icebreakers &amp; Mini-Games</strong>
+            <small>Browse বাংলা &amp; English prompts, Truth or Dare, Rapid Fire</small>
+          </div>
+          <span>→</span>
+        </button>
+
+        <button id="openReconnectBtn" class="list-card">
+          <div class="list-card-icon amber">↺</div>
+          <div class="list-card-body">
+            <strong>Lost Someone? Find</strong>
+            <small id="reconnectSubtitle">Enter a 6-character Return Code to reconnect</small>
+          </div>
+          <span>→</span>
+        </button>
+      </div>
+
+      <div id="authBannerCard" class="auth-banner">
+        <div class="auth-banner-info">
+          <strong>🛡️ Bot-Free Live Matching</strong>
+          <small>Identity stays 100% hidden as "Stranger" across Web &amp; Android</small>
+        </div>
+        <button id="homeSignInBtn" class="secondary-btn">Sign in with Google</button>
+      </div>
+
+      <footer class="trust-grid">
+        <div class="trust-pill">🕒 Zero history wiped on exit</div>
+        <div class="trust-pill">🛡️ One-tap report &amp; PII warnings</div>
+      </footer>
+    </main>
+
+    <!-- VIEW 2: SEARCHING RADAR -->
+    <section id="viewSearching" class="view">
+      <div class="searching-wrap">
+        <div class="queue-pill">
+          <span class="pulse-dot"></span>
+          <span id="queueTicketLabel">JOINING QUEUE</span>
+          <span id="searchTimer" class="mono-accent">00:00</span>
+        </div>
+
+        <div class="radar-box">
+          <div class="radar-ring r1"></div>
+          <div class="radar-ring r2"></div>
+          <div class="radar-core">
+            <span class="orb emerald-orb"></span>
+            <span class="orb amber-orb"></span>
+          </div>
+        </div>
+
+        <h2>Looking for a stranger…</h2>
+        <div id="activeFilterPills" class="filter-tags"></div>
+        <p id="waitingQuote" class="waiting-quote">Brewing a cup of cha while finding your stranger…</p>
+
+        <button id="cancelSearchBtn" class="outline-btn full-w">✕ Cancel Search</button>
+      </div>
+    </section>
+
+    <!-- VIEW 3: LIVE 1-ON-1 CHAT -->
+    <section id="viewChat" class="view chat-view">
+      <div class="chat-header">
+        <button id="leaveChatBtn" class="icon-btn" title="Leave chat">🚪</button>
+        <div class="chat-peer-meta">
+          <div class="peer-row">
+            <span class="pulse-dot"></span>
+            <strong>Stranger</strong>
+            <span id="roomCodeBadge" class="code-tag">#------</span>
+          </div>
+          <small id="chatSubStatus">00:00 · Any Topic</small>
+        </div>
+        <button id="reportChatBtn" class="icon-btn" title="Report stranger">🚩</button>
+        <button id="nextStrangerBtn" class="next-btn">Next ⏭</button>
+      </div>
+
+      <div id="miniGameBanner" class="game-banner hidden">
+        <div class="game-banner-text">
+          <small id="gameBannerTitle">MINI-GAME</small>
+          <p id="gameBannerPrompt"></p>
+        </div>
+        <div class="game-banner-actions">
+          <button id="nextGamePromptBtn" class="text-btn">Next</button>
+          <button id="closeGameBannerBtn" class="icon-btn-sm">✕</button>
+        </div>
+      </div>
+
+      <div id="messagesList" class="messages-list"></div>
+
+      <div class="reaction-strip" id="reactionStrip">
+        <button class="react-chip" data-emoji="😂">😂</button>
+        <button class="react-chip" data-emoji="❤️">❤️</button>
+        <button class="react-chip" data-emoji="😮">😮</button>
+        <button class="react-chip" data-emoji="👏">👏</button>
+        <button class="react-chip" data-emoji="☕">☕</button>
+        <button class="react-chip" data-emoji="🌙">🌙</button>
+      </div>
+
+      <div id="piiWarningBox" class="pii-warning hidden"></div>
+
+      <form id="composerForm" class="composer-bar">
+        <button type="button" id="chatIcebreakerBtn" class="icon-btn" title="Icebreakers &amp; Mini-Games">✨</button>
+        <input
+          id="messageInput"
+          type="text"
+          maxlength="1000"
+          autocomplete="off"
+          placeholder="Write a message…"
+        />
+        <button type="submit" id="sendMsgBtn" class="send-btn" aria-label="Send">➤</button>
+      </form>
+    </section>
+
+    <!-- VIEW 4: CHAT ENDED -->
+    <section id="viewEnded" class="view">
+      <div class="ended-wrap">
+        <div class="ended-icon">🕒</div>
+        <h2 id="endedHeadline">Chat ended</h2>
+        <p class="muted">Zero history enforced — messages were wiped from the session.</p>
+
+        <div class="return-code-card">
+          <small class="amber-label">RETURN CODE</small>
+          <div class="return-code-row">
+            <span id="endedReturnCode" class="return-code-text">------</span>
+            <button id="copyReturnCodeBtn" class="icon-btn" title="Copy Return Code">📋</button>
+          </div>
+          <small class="muted">Save this code if you'd like to reconnect via Lost Someone? Find.</small>
+          <div class="stats-row">
+            <div><strong id="statDuration">00:00</strong><small>Duration</small></div>
+            <div><strong id="statMessages">0</strong><small>Messages</small></div>
+            <div><strong id="statTopic">Any</strong><small>Vibe</small></div>
+          </div>
+        </div>
+
+        <button id="endedNextBtn" class="primary-cta">⏭ Find Next Stranger</button>
+        <button id="endedReconnectBtn" class="outline-amber-btn full-w">↺ Lost Someone? Reconnect</button>
+
+        <div class="ended-footer-links">
+          <button id="endedHomeBtn" class="text-btn">← Back Home</button>
+          <button id="endedReportBtn" class="text-btn danger-text">🚩 Report</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: LOST SOMEONE? FIND -->
+    <section id="viewReconnect" class="view">
+      <div class="subpage-header">
+        <button id="reconnectBackBtn" class="icon-btn">←</button>
+        <h2>Lost Someone? Find</h2>
+      </div>
+
+      <div class="surface-card">
+        <h3>↺ Private Reconnect Request</h3>
+        <p class="muted">Enter the 6-character Return Code from a previous chat and leave a short reminder.</p>
+        <div class="field-group">
+          <label for="reconnectCodeInput">6-Character Return Code</label>
+          <input id="reconnectCodeInput" type="text" maxlength="6" placeholder="e.g. K7M9P2" class="mono-input" />
+        </div>
+        <div class="field-group">
+          <label for="reconnectNoteInput">Short note (max 200 chars)</label>
+          <textarea id="reconnectNoteInput" rows="3" maxlength="200" placeholder="We talked about midnight rain &amp; chai…"></textarea>
+        </div>
+        <button id="submitReconnectBtn" class="amber-cta full-w">Send Reconnect Request</button>
+      </div>
+
+      <div id="recentCodesSection" class="option-group hidden">
+        <label class="section-label">RECENT LOCAL RETURN CODES</label>
+        <div id="recentCodesList" class="chip-scroll"></div>
+      </div>
+
+      <div class="option-group">
+        <label class="section-label">YOUR RECONNECT REQUESTS</label>
+        <div id="myReconnectList" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 6: SETTINGS & WALLPAPERS -->
+    <section id="viewSettings" class="view">
+      <div class="subpage-header">
+        <button id="settingsBackBtn" class="icon-btn">←</button>
+        <h2>Settings &amp; Safety</h2>
+      </div>
+
+      <div class="surface-card row-between">
+        <div>
+          <strong>🌙 Late-Night Dark Mode</strong>
+          <small id="themeModeDesc" class="block-muted">Obsidian dark theme active</small>
+        </div>
+        <button id="settingsThemeBtn" class="secondary-btn">Toggle</button>
+      </div>
+
+      <div class="option-group">
+        <label class="section-label">CHAT WALLPAPER</label>
+        <div class="grid-2" id="wallpaperOptions">
+          <button class="wallpaper-card selected" data-wp="OBSIDIAN">
+            <div class="wp-swatch wp-obsidian"></div>
+            <strong>Obsidian</strong>
+            <small>Clean midnight slate</small>
+          </button>
+          <button class="wallpaper-card" data-wp="DHAKA_RAIN">
+            <div class="wp-swatch wp-rain"></div>
+            <strong>Dhaka Rain</strong>
+            <small>Falling rain streaks</small>
+          </button>
+          <button class="wallpaper-card" data-wp="EMERALD_GLOW">
+            <div class="wp-swatch wp-emerald"></div>
+            <strong>Emerald Aura</strong>
+            <small>Gentle northern glow</small>
+          </button>
+          <button class="wallpaper-card" data-wp="MINIMAL">
+            <div class="wp-swatch wp-minimal"></div>
+            <strong>Minimal</strong>
+            <small>Distraction-free</small>
+          </button>
+        </div>
+      </div>
+
+      <div class="surface-card stack-gap">
+        <div class="row-between">
+          <div>
+            <strong>🚫 Blocked Strangers</strong>
+            <small id="blockedCountLabel" class="block-muted">0 hidden from future matches</small>
+          </div>
+          <button id="clearBlockedBtn" class="text-btn">Clear</button>
+        </div>
+        <div class="row-between">
+          <div>
+            <strong>🗂️ Local Return Codes</strong>
+            <small id="localCodesCountLabel" class="block-muted">0 saved on this browser</small>
+          </div>
+          <button id="clearCodesBtn" class="text-btn">Clear</button>
+        </div>
+      </div>
+
+      <div class="surface-card">
+        <small class="muted">
+          🛡️ Safety Rules: Never share your phone number, address, social accounts, or money. Strangers never see your Google profile. All chat messages are wiped when a session ends.
+        </small>
+      </div>
+
+      <button id="signOutBtn" class="danger-outline-btn full-w hidden">Sign Out</button>
+    </section>
+  </div>
+
+  <!-- MODAL: ICEBREAKERS & MINI-GAMES -->
+  <div id="icebreakerModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="tab-bar">
+          <button class="tab-btn active" data-tab="icebreakers">✨ Icebreakers</button>
+          <button class="tab-btn" data-tab="games">🎲 Mini-Games</button>
+        </div>
+        <button id="closeIcebreakerModalBtn" class="icon-btn-sm">✕</button>
+      </div>
+      <div id="icebreakersTabPane">
+        <div id="packChips" class="chip-scroll"></div>
+        <div id="promptCardsList" class="stack-list scroll-pane"></div>
+      </div>
+      <div id="gamesTabPane" class="stack-list hidden"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: REPORT & BLOCK -->
+  <div id="reportModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>🚩 Report Stranger</h3>
+        <button id="closeReportModalBtn" class="icon-btn-sm">✕</button>
+      </div>
+      <div id="reportReasonsList" class="stack-list"></div>
+      <div class="field-group">
+        <label for="reportDetailsInput">Details (optional)</label>
+        <textarea id="reportDetailsInput" rows="2" maxlength="400" placeholder="Briefly describe what happened…"></textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="reportAlsoBlockCheck" checked />
+        <span>Also block &amp; skip to next stranger</span>
+      </label>
+      <button id="confirmReportBtn" class="danger-cta full-w">Submit Report</button>
+    </div>
+  </div>
+
+  <!-- MODAL: FIREBASE API & GOOGLE VERIFICATION -->
+  <div id="apiModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>🔗 Connect Talk Stranges Firebase API</h3>
+        <button id="closeApiModalBtn" class="icon-btn-sm">✕</button>
+      </div>
+      <p class="muted">
+        Connects to the exact same Firestore database as the Android app so Web &amp; Android users match live. Select <code>app/google-services.json</code> from your project or enter your Firebase Web API key.
+      </p>
+
+      <label class="file-drop-box">
+        <input type="file" id="googleServicesFileInput" accept=".json,application/json" hidden />
+        <span>📂 Load <code>app/google-services.json</code> (1-Click Auto-Setup)</span>
+      </label>
+
+      <div class="field-group">
+        <label for="fbApiKeyInput">Firebase Web API Key</label>
+        <input id="fbApiKeyInput" type="password" placeholder="Paste apiKey from Firebase Console or google-services.json" />
+      </div>
+      <div class="grid-2">
+        <div class="field-group">
+          <label for="fbProjectIdInput">Project ID</label>
+          <input id="fbProjectIdInput" type="text" value="gen-lang-client-0333220624" />
+        </div>
+        <div class="field-group">
+          <label for="fbAuthDomainInput">Auth Domain</label>
+          <input id="fbAuthDomainInput" type="text" value="gen-lang-client-0333220624.firebaseapp.com" />
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="fbDatabaseIdInput">Named Firestore Database ID</label>
+        <input id="fbDatabaseIdInput" type="text" value="ai-studio-android-twostran-c525a5de-3cdb-48f9-b714-a901ab10284d" class="mono-input" />
+      </div>
+
+      <button id="saveApiConfigBtn" class="primary-cta">Save &amp; Connect API</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

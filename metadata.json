@@ -1,0 +1,6 @@
+{
+  "name": "Talk Stranges",
+  "description": "Talk Stranges — Anonymous 1-on-1 text chat app (Android + Web) with Bangla & English matching, icebreakers, mini-games, reconnect requests, and instant Next pairing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
