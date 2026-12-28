@@ -254,12 +254,13 @@ function switchView(viewId) {
 // --- Firebase Setup (Shared API with Android) ---
 function initFirebaseFromStoredConfig() {
   const stored = window.TALK_STRANGES_FIREBASE_CONFIG || JSON.parse(localStorage.getItem(STORAGE_FB_KEY) || "null");
+  const btn = document.getElementById("apiConfigBtn");
   const dot = document.getElementById("apiStatusDot");
   const txt = document.getElementById("apiStatusText");
 
   if (!stored || !stored.apiKey) {
     dot.classList.remove("connected");
-    txt.textContent = "Connect API";
+    txt.textContent = "Setup API";
     return false;
   }
 
@@ -278,6 +279,7 @@ function initFirebaseFromStoredConfig() {
 
     dot.classList.add("connected");
     txt.textContent = "API Live";
+    if (btn) btn.classList.add("hidden");
 
     onAuthStateChanged(auth, (user) => {
       currentUser = user;
@@ -1322,5 +1324,9 @@ document.getElementById("saveApiConfigBtn").onclick = () => {
 syncLobbyControls();
 startWallpaperCanvas();
 if (!initFirebaseFromStoredConfig()) {
-  autoDiscoverFirebaseConfig();
+  autoDiscoverFirebaseConfig().then((ok) => {
+    if (!ok) {
+      document.getElementById("apiConfigBtn")?.classList.remove("hidden");
+    }
+  });
 }
