@@ -2192,4 +2192,59 @@ textarea {
   color: var(--text-muted);
 }
 
+/* Minimal Editorial SEO Disclosure on Home */
+.seo-about {
+  border-top: 1px solid var(--outline-subtle);
+  padding-top: 10px;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.seo-about summary {
+  cursor: pointer;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.seo-about summary::-webkit-details-marker {
+  display: none;
+}
+
+.seo-about summary::after {
+  content: "+";
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+
+.seo-about[open] summary::after {
+  content: "−";
+}
+
+.seo-about-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.seo-about-body h2 {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.seo-about-body p {
+  margin: 0;
+}
+
+
 

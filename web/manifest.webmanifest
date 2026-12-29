@@ -1,0 +1,22 @@
+{
+  "id": "/",
+  "name": "TalkStrangers — Anonymous 1-on-1 Chat & Shared Music",
+  "short_name": "TalkStrangers",
+  "description": "Free zero-signup anonymous 1-on-1 stranger chat in Bangla & English with shared full-song listening rooms, live sketchpad, and Return Codes.",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#121110",
+  "theme_color": "#121110",
+  "lang": "en",
+  "categories": ["social", "music", "entertainment"],
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

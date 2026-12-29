@@ -1,4 +1,4 @@
-name: Deploy Talk Stranges Web to GitHub Pages
+name: Auto-Deploy TalkStrangers Web
 
 on:
   push:
@@ -13,11 +13,32 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "pages"
+  group: "web-deploy"
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  netlify_hook:
+    name: Trigger Netlify Deploy (Optional Build Hook / CLI)
+    runs-on: ubuntu-latest
+    env:
+      NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+    steps:
+      - name: Checkout repository
+        if: ${{ env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != '' }}
+        uses: actions/checkout@v4
+
+      - name: Deploy /web via Netlify CLI (if tokens configured)
+        if: ${{ env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != '' }}
+        run: npx --yes netlify-cli deploy --prod --dir=web --site="$NETLIFY_SITE_ID" --auth="$NETLIFY_AUTH_TOKEN"
+
+      - name: Trigger Netlify Build Hook URL (if configured)
+        if: ${{ env.NETLIFY_BUILD_HOOK != '' && (env.NETLIFY_AUTH_TOKEN == '' || env.NETLIFY_SITE_ID == '') }}
+        run: curl -fsSL -X POST -d '{}' "$NETLIFY_BUILD_HOOK"
+
+  github_pages:
+    name: Deploy to GitHub Pages Mirror
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
