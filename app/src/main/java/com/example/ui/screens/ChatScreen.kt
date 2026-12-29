@@ -112,6 +112,7 @@ import com.example.data.RitualPayloadCodec
 import com.example.data.SharedTrack
 import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
+import com.example.data.VoiceMicMode
 import com.example.data.WallpaperId
 import com.example.ui.theme.memberHueColor
 import com.example.viewmodel.StrangersUiState
@@ -169,6 +170,14 @@ fun ChatScreen(
     onOpenReport: () -> Unit,
     onOpenGroupMembers: () -> Unit = {},
     onSelectMention: (GroupMember) -> Unit = {},
+    onJoinGroupVoice: () -> Unit = {},
+    onLeaveGroupVoice: () -> Unit = {},
+    onOpenVoiceStage: () -> Unit = {},
+    onSetVoiceMicMode: (VoiceMicMode, Boolean) -> Unit = { _, _ -> },
+    onVoiceMicPermissionDenied: () -> Unit = {},
+    onSetVoicePttPressed: (Boolean, Boolean) -> Unit = { _, _ -> },
+    onCycleVoiceAudioRoute: () -> Unit = {},
+    onToggleVoiceDeafen: () -> Unit = {},
     onLeaveChat: () -> Unit,
     onNextStranger: () -> Unit,
 ) {
@@ -474,6 +483,22 @@ fun ChatScreen(
                 }
             }
 
+            // --- Opt-In Circle Voice Stage Bar (Group Circles Only) ---
+            if (isGroupChat) {
+                CircleVoiceBar(
+                    groupVoice = state.groupVoice,
+                    isDarkTheme = state.darkMode,
+                    onJoinVoice = onJoinGroupVoice,
+                    onLeaveVoice = onLeaveGroupVoice,
+                    onOpenStageSheet = onOpenVoiceStage,
+                    onSetMicMode = onSetVoiceMicMode,
+                    onMicPermissionDenied = onVoiceMicPermissionDenied,
+                    onSetPttPressed = onSetVoicePttPressed,
+                    onCycleAudioRoute = onCycleVoiceAudioRoute,
+                    onToggleDeafen = onToggleVoiceDeafen
+                )
+            }
+
             // --- Slim Top Now Playing Bar (Free Co-DJ YouTube, Live Radio & Song Previews) ---
             SharedNowPlayingBar(
                 musicState = state.sharedMusic,
@@ -486,7 +511,11 @@ fun ChatScreen(
                 onYouTubeUserStateChange = onYouTubeUserStateChange,
                 onYouTubeEmbedError = onYouTubeEmbedError,
                 onYouTubeMetaResolved = onYouTubeMetaResolved,
-                onRetryPlayableYouTube = onRetryPlayableYouTube
+                onRetryPlayableYouTube = onRetryPlayableYouTube,
+                isDuckedByVoice = isGroupChat &&
+                    state.groupVoice.inVoice &&
+                    state.groupVoice.isMusicDuckedByVoice &&
+                    !state.groupVoice.isDeafened
             )
 
             // --- Pinned Game Prompt Strip ---

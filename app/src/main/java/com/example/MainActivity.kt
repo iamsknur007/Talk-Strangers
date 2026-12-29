@@ -66,6 +66,7 @@ import com.example.ui.screens.ChatEndedScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CreateGroupSheet
 import com.example.ui.screens.GroupMembersSheet
+import com.example.ui.screens.GroupVoiceStageSheet
 import com.example.ui.screens.GroupsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IcebreakerAndGamesSheet
@@ -108,6 +109,7 @@ private fun TalkStrangesApp(initialGroupCode: String = "") {
                 }
                 val database = TalkStrangesDatabase.getInstance(app)
                 StrangersViewModel(
+                    appContext = app,
                     prefsStore = PreferencesStore(app),
                     vaultRepository = ChatVaultRepository(database.chatVaultDao())
                 )
@@ -358,6 +360,14 @@ private fun TalkStrangesApp(initialGroupCode: String = "") {
                             onOpenReport = vm::openReportDialog,
                             onOpenGroupMembers = vm::openGroupMembersSheet,
                             onSelectMention = vm::insertMentionIntoDraft,
+                            onJoinGroupVoice = vm::joinGroupVoice,
+                            onLeaveGroupVoice = vm::leaveGroupVoice,
+                            onOpenVoiceStage = vm::openVoiceStageSheet,
+                            onSetVoiceMicMode = vm::setVoiceMicMode,
+                            onVoiceMicPermissionDenied = vm::onVoiceMicPermissionDenied,
+                            onSetVoicePttPressed = vm::setVoicePttPressed,
+                            onCycleVoiceAudioRoute = vm::cycleVoiceAudioRoute,
+                            onToggleVoiceDeafen = vm::toggleVoiceDeafen,
                             onLeaveChat = { vm.leaveOrNext(findNextImmediately = false) },
                             onNextStranger = { vm.leaveOrNext(findNextImmediately = true) }
                         )
@@ -491,6 +501,29 @@ private fun TalkStrangesApp(initialGroupCode: String = "") {
                 onHostKickMember = vm::hostKickGroupMember,
                 onVoteKickMember = vm::voteKickGroupMember,
                 onReportMember = vm::openReportForGroupMember
+            )
+        }
+
+        if (state.groupVoice.showStageSheet && activeGroupRoom != null) {
+            GroupVoiceStageSheet(
+                room = activeGroupRoom,
+                groupVoice = state.groupVoice,
+                myAnonId = state.myAnonId,
+                isDarkTheme = state.darkMode,
+                availableRoutes = vm.availableVoiceRoutes(),
+                onDismiss = vm::closeVoiceStageSheet,
+                onJoinVoice = vm::joinGroupVoice,
+                onLeaveVoice = vm::leaveGroupVoice,
+                onSetMicMode = vm::setVoiceMicMode,
+                onMicPermissionDenied = vm::onVoiceMicPermissionDenied,
+                onSetPttPressed = vm::setVoicePttPressed,
+                onSelectPitchPreset = vm::setVoicePitchPreset,
+                onToggleCleanAudio = vm::toggleVoiceCleanAudio,
+                onSelectAudioRoute = vm::selectVoiceAudioRoute,
+                onToggleDeafen = vm::toggleVoiceDeafen,
+                onTogglePeerLocalMute = vm::togglePeerLocalVoiceMute,
+                onSetPeerLocalVolume = vm::setPeerLocalVoiceVolume,
+                onHostModerateSpeaker = vm::hostModerateVoiceSpeaker
             )
         }
 

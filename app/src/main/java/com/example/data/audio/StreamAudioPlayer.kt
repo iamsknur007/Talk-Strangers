@@ -22,6 +22,13 @@ class StreamAudioPlayer(
     private var wantPlayWhenPrepared: Boolean = false
     private var pendingSeekMs: Int = 0
     private var isMuted: Boolean = false
+    private var isDucked: Boolean = false
+
+    private fun targetVolume(): Float = when {
+        isMuted -> 0f
+        isDucked -> 0.22f
+        else -> 1f
+    }
 
     @Synchronized
     fun syncState(
@@ -29,8 +36,10 @@ class StreamAudioPlayer(
         shouldPlay: Boolean,
         targetPositionSec: Double,
         muted: Boolean,
+        ducked: Boolean = false,
     ) {
         isMuted = muted
+        isDucked = ducked
         if (track == null || track.sourceType == MusicSourceType.YOUTUBE) {
             stop()
             return
@@ -62,7 +71,7 @@ class StreamAudioPlayer(
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                val vol = if (isMuted) 0f else 1f
+                val vol = targetVolume()
                 mp.setVolume(vol, vol)
                 mp.setDataSource(url)
                 mp.setOnPreparedListener { player ->
@@ -70,7 +79,7 @@ class StreamAudioPlayer(
                         if (mediaPlayer !== player) return@setOnPreparedListener
                         isPreparing = false
                         isPrepared = true
-                        val v = if (isMuted) 0f else 1f
+                        val v = targetVolume()
                         player.setVolume(v, v)
                         if (loadedSourceType == MusicSourceType.PREVIEW && pendingSeekMs > 500) {
                             val dur = runCatching { player.duration }.getOrDefault(0)
@@ -111,7 +120,7 @@ class StreamAudioPlayer(
             return
         }
 
-        val vol = if (isMuted) 0f else 1f
+        val vol = targetVolume()
         runCatching { mp.setVolume(vol, vol) }
 
         if (track.sourceType == MusicSourceType.PREVIEW) {

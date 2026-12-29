@@ -685,8 +685,97 @@ data class GroupRoomSummary(
     val memberCount: Int,
     val activeMusicTitle: String = "",
     val activeGame: MiniGame = MiniGame.NONE,
+    val voiceCount: Int = 0,
     val lastSeenMillis: Long = System.currentTimeMillis(),
 )
+
+const val MAX_GROUP_VOICE_SPEAKERS = 6
+
+enum class VoiceRole {
+    LISTENER,
+    SPEAKER;
+
+    companion object {
+        fun fromRaw(raw: String?): VoiceRole =
+            if (raw.equals("SPEAKER", ignoreCase = true)) SPEAKER else LISTENER
+    }
+}
+
+enum class VoiceMicMode(val label: String) {
+    MUTED("Listen Only"),
+    OPEN_MIC("Open Mic"),
+    PUSH_TO_TALK("Push-to-Talk");
+
+    companion object {
+        fun fromRaw(raw: String?): VoiceMicMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MUTED
+    }
+}
+
+enum class VoicePitchPreset(val label: String, val shortLabel: String, val ratio: Float) {
+    NATURAL("Natural", "Natural", 1.00f),
+    VELVET_LOW("Velvet Low", "Velvet Low", 0.84f),
+    MIST_HIGH("Mist High", "Mist High", 1.18f);
+
+    companion object {
+        fun fromRaw(raw: String?): VoicePitchPreset =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NATURAL
+    }
+}
+
+enum class VoiceAudioRoute(val label: String) {
+    SPEAKER("Speaker"),
+    EARPIECE("Earpiece"),
+    HEADSET("Headset");
+}
+
+enum class VoiceModAction {
+    MUTE_MIC,
+    DEMOTE_LISTENER;
+
+    companion object {
+        fun fromRaw(raw: String?): VoiceModAction? =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+    }
+}
+
+data class VoiceParticipant(
+    val anonId: String,
+    val alias: String,
+    val colorIndex: Int,
+    val role: VoiceRole = VoiceRole.LISTENER,
+    val micMode: VoiceMicMode = VoiceMicMode.MUTED,
+    val pitchPreset: VoicePitchPreset = VoicePitchPreset.NATURAL,
+    val isSpeaking: Boolean = false,
+    val audioLevel: Float = 0f,
+    val mutedByHost: Boolean = false,
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+)
+
+data class GroupVoiceState(
+    val inVoice: Boolean = false,
+    val myRole: VoiceRole = VoiceRole.LISTENER,
+    val myMicMode: VoiceMicMode = VoiceMicMode.MUTED,
+    val isPttPressed: Boolean = false,
+    val myPitchPreset: VoicePitchPreset = VoicePitchPreset.NATURAL,
+    val cleanAudioEnabled: Boolean = true,
+    val audioRoute: VoiceAudioRoute = VoiceAudioRoute.SPEAKER,
+    val isDeafened: Boolean = false,
+    val mutedByHost: Boolean = false,
+    val myAudioLevel: Float = 0f,
+    val isMySpeaking: Boolean = false,
+    val isMusicDuckedByVoice: Boolean = false,
+    val participants: Map<String, VoiceParticipant> = emptyMap(),
+    val localPeerVolumes: Map<String, Float> = emptyMap(),
+    val locallyMutedPeers: Set<String> = emptySet(),
+    val showStageSheet: Boolean = false,
+) {
+    val activeSpeakerCount: Int
+        get() = participants.values.count { it.role == VoiceRole.SPEAKER }
+
+    val listenerCount: Int
+        get() = participants.values.count { it.role == VoiceRole.LISTENER }
+}
 
 data class GroupSeenEntry(
     val peerId: String,

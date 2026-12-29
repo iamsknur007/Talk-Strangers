@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AmbientSound
@@ -12,6 +13,8 @@ import com.example.data.CodeGenerator
 import com.example.data.GroupMember
 import com.example.data.GroupRoomSummary
 import com.example.data.GroupSeenEntry
+import com.example.data.GroupVoiceState
+import com.example.data.MAX_GROUP_VOICE_SPEAKERS
 import com.example.data.MemberAliasPalette
 import com.example.data.MessageKind
 import com.example.data.MiniGame
@@ -33,10 +36,17 @@ import com.example.data.SketchStroke
 import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
 import com.example.data.UnlockedCapsulePayload
+import com.example.data.VoiceAudioRoute
+import com.example.data.VoiceMicMode
+import com.example.data.VoiceModAction
+import com.example.data.VoiceParticipant
+import com.example.data.VoicePitchPreset
+import com.example.data.VoiceRole
 import com.example.data.WallpaperId
 import com.example.data.YouTubeUrlParser
 import com.example.data.audio.AmbientSoundEngine
 import com.example.data.audio.ChatSoundEngine
+import com.example.data.audio.GroupVoiceEngine
 import com.example.data.audio.MusicDiscoveryRepository
 import com.example.data.audio.StreamAudioPlayer
 import com.example.data.relay.LiveRelayEngine
@@ -110,6 +120,7 @@ data class StrangersUiState(
     val groupSeenByPeer: Map<String, GroupSeenEntry> = emptyMap(),
     val groupTypingPeers: Map<String, String> = emptyMap(),
     val groupMusicListeners: Set<String> = emptySet(),
+    val groupVoice: GroupVoiceState = GroupVoiceState(),
     val isJoiningGroup: Boolean = false,
     val joiningGroupLabel: String? = null,
     val showCreateGroupSheet: Boolean = false,
@@ -165,6 +176,7 @@ data class StrangersUiState(
 )
 
 class StrangersViewModel(
+    appContext: Context,
     private val prefsStore: PreferencesStore,
     private val vaultRepository: ChatVaultRepository,
 ) : ViewModel() {
@@ -187,6 +199,86 @@ class StrangersViewModel(
             }
         }
     )
+
+    @Volatile
+    private var voiceSeqCounter: Int = 0
+    private var voiceDuckJob: Job? = null
+    private var pttReleaseJob: Job? = null
+
+    private val groupVoiceEngine = GroupVoiceEngine(
+        context = appContext,
+        onEncodedVoiceFrame = { adpcmBytes, _ ->
+            val cur = _uiState.value
+            if (cur.activeRoom?.isGroup == true && cur.groupVoice.inVoice && cur.groupVoice.myRole == VoiceRole.SPEAKER) {
+                val seq = (++voiceSeqCounter) and 0x7FFFFFFF
+                val disguised = cur.groupVoice.myPitchPreset != VoicePitchPreset.NATURAL
+                relayEngine?.publishEncryptedVoiceFrame(seq = seq, disguised = disguised, adpcmBytes = adpcmBytes)
+                noteVoiceActivityForDucking()
+            }
+        },
+        onLocalSpeakingChanged = { speaking, level ->
+            var shouldBroadcastState = false
+            _uiState.update { st ->
+                val gv = st.groupVoice
+                if (!gv.inVoice) return@update st
+                if (gv.isMySpeaking != speaking) {
+                    shouldBroadcastState = true
+                }
+                val selfEntry = gv.participants[st.myAnonId]
+                val updatedMap = if (selfEntry != null) {
+                    gv.participants + (
+                        st.myAnonId to selfEntry.copy(
+                            isSpeaking = speaking,
+                            audioLevel = level,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                } else gv.participants
+                st.copy(
+                    groupVoice = gv.copy(
+                        isMySpeaking = speaking,
+                        myAudioLevel = level,
+                        participants = updatedMap
+                    )
+                )
+            }
+            if (speaking) {
+                noteVoiceActivityForDucking()
+            }
+            if (shouldBroadcastState) {
+                viewModelScope.launch {
+                    broadcastMyVoiceState()
+                }
+            }
+        },
+        onPeerLevelsUpdated = { levels ->
+            val hasSpeech = levels.values.any { it > 0.02f }
+            if (hasSpeech) {
+                noteVoiceActivityForDucking()
+            }
+            _uiState.update { st ->
+                val gv = st.groupVoice
+                if (!gv.inVoice || gv.participants.isEmpty()) return@update st
+                var changed = false
+                val nextMap = gv.participants.mapValues { (peerId, p) ->
+                    if (peerId == st.myAnonId) {
+                        p
+                    } else {
+                        val lv = levels[peerId] ?: 0f
+                        val spk = lv > 0.02f && p.role == VoiceRole.SPEAKER && !p.mutedByHost && peerId !in gv.locallyMutedPeers
+                        if (p.isSpeaking != spk || kotlin.math.abs(p.audioLevel - lv) > 0.02f) {
+                            changed = true
+                            p.copy(isSpeaking = spk, audioLevel = lv)
+                        } else {
+                            p
+                        }
+                    }
+                }
+                if (!changed) st else st.copy(groupVoice = gv.copy(participants = nextMap))
+            }
+        }
+    )
+
     private val sentBlindReveals = HashSet<String>()
     private val sentCapsuleOpens = HashSet<String>()
     private val attemptedEmbedFallbacks = HashSet<String>()
@@ -297,6 +389,7 @@ class StrangersViewModel(
     private fun resetRoomRitualMemory() {
         groupLifecycleJob?.cancel()
         groupLifecycleJob = null
+        teardownGroupVoiceSession()
         ambientEngine.updateState(AmbientSound.NONE, muted = false, ducked = false)
         streamAudioPlayer.stop()
         musicSearchJob?.cancel()
@@ -308,10 +401,57 @@ class StrangersViewModel(
         attemptedEmbedFallbacks.clear()
     }
 
+    private fun teardownGroupVoiceSession() {
+        voiceDuckJob?.cancel()
+        voiceDuckJob = null
+        pttReleaseJob?.cancel()
+        pttReleaseJob = null
+        relayEngine?.setGroupVoiceSubscription(false)
+        groupVoiceEngine.leaveSession()
+        _uiState.update { st ->
+            val prev = st.groupVoice
+            st.copy(
+                groupVoice = GroupVoiceState(
+                    myPitchPreset = prev.myPitchPreset,
+                    cleanAudioEnabled = prev.cleanAudioEnabled,
+                    audioRoute = prev.audioRoute
+                )
+            )
+        }
+    }
+
+    private fun noteVoiceActivityForDucking() {
+        val cur = _uiState.value.groupVoice
+        if (!cur.inVoice || cur.isDeafened) return
+        var newlyDucked = false
+        if (!cur.isMusicDuckedByVoice) {
+            _uiState.update { st ->
+                if (!st.groupVoice.inVoice || st.groupVoice.isDeafened) st
+                else {
+                    newlyDucked = true
+                    st.copy(groupVoice = st.groupVoice.copy(isMusicDuckedByVoice = true))
+                }
+            }
+        }
+        if (newlyDucked) {
+            viewModelScope.launch { refreshAudioEngines() }
+        }
+        voiceDuckJob?.cancel()
+        voiceDuckJob = viewModelScope.launch {
+            delay(650L)
+            _uiState.update { st ->
+                if (!st.groupVoice.isMusicDuckedByVoice) st
+                else st.copy(groupVoice = st.groupVoice.copy(isMusicDuckedByVoice = false))
+            }
+            refreshAudioEngines()
+        }
+    }
+
     private fun refreshAudioEngines() {
         val st = _uiState.value
         val music = st.sharedMusic
         val track = music.activeTrack
+        val voiceDucked = st.groupVoice.inVoice && st.groupVoice.isMusicDuckedByVoice && !st.groupVoice.isDeafened
         val musicAudible = track != null &&
             music.hasJoinedListening &&
             music.isPlaying &&
@@ -321,7 +461,7 @@ class StrangersViewModel(
         ambientEngine.updateState(
             sound = st.activeAmbientSound,
             muted = st.isAmbientMutedLocally,
-            ducked = musicAudible
+            ducked = musicAudible || voiceDucked
         )
 
         if (track != null && music.hasJoinedListening && track.sourceType != MusicSourceType.YOUTUBE) {
@@ -329,7 +469,8 @@ class StrangersViewModel(
                 track = track,
                 shouldPlay = music.isPlaying,
                 targetPositionSec = music.currentEstimatedPositionSec(),
-                muted = music.isLocallyMuted
+                muted = music.isLocallyMuted,
+                ducked = voiceDucked
             )
         } else {
             streamAudioPlayer.stop()
@@ -462,7 +603,8 @@ class StrangersViewModel(
                     members = event.members,
                     bannedIds = event.bannedIds,
                     initialAmbient = event.initialAmbient,
-                    initialMusic = event.initialMusic
+                    initialMusic = event.initialMusic,
+                    initialVoiceStates = event.initialVoiceStates
                 )
             }
             is RelayEvent.GroupJoinRejected -> {
@@ -504,7 +646,12 @@ class StrangersViewModel(
                 handleGroupMemberJoined(event.member)
             }
             is RelayEvent.GroupHeartbeatReceived -> {
-                handleGroupHeartbeat(event.member, event.listeningMusic)
+                handleGroupHeartbeat(
+                    member = event.member,
+                    listeningMusic = event.listeningMusic,
+                    voiceJoined = event.voiceJoined,
+                    voiceParticipant = event.voiceParticipant
+                )
             }
             is RelayEvent.GroupMemberLeft -> {
                 handleGroupMemberLeft(event.senderId, event.alias)
@@ -545,6 +692,15 @@ class StrangersViewModel(
             }
             is RelayEvent.GroupVoteKickReceived -> {
                 handleGroupVoteKick(event)
+            }
+            is RelayEvent.GroupVoiceStateReceived -> {
+                handleRemoteVoiceState(event)
+            }
+            is RelayEvent.GroupVoiceModReceived -> {
+                handleRemoteVoiceMod(event)
+            }
+            is RelayEvent.GroupVoiceFrameReceived -> {
+                handleRemoteVoiceFrame(event)
             }
             is RelayEvent.GameUpdated -> {
                 val room = _uiState.value.activeRoom ?: return
@@ -2253,6 +2409,7 @@ class StrangersViewModel(
         bannedIds: Set<String>,
         initialAmbient: AmbientSound,
         initialMusic: RelayEvent.MusicSyncReceived?,
+        initialVoiceStates: List<VoiceParticipant> = emptyList(),
     ) {
         resetRoomRitualMemory()
         timerJob?.cancel()
@@ -2271,6 +2428,10 @@ class StrangersViewModel(
         } else {
             SharedMusicState()
         }
+
+        val initialVoiceMap = initialVoiceStates
+            .filter { it.anonId.isNotBlank() && it.anonId !in bannedIds }
+            .associateBy { it.anonId }
 
         val welcomeSystemMsg = ChatMessage(
             id = CodeGenerator.messageId(),
@@ -2305,6 +2466,21 @@ class StrangersViewModel(
                 groupSeenByPeer = emptyMap(),
                 groupTypingPeers = emptyMap(),
                 groupMusicListeners = if (initialMusic?.track != null && room.hostId.isNotBlank()) setOf(room.hostId) else emptySet(),
+                groupVoice = it.groupVoice.copy(
+                    inVoice = false,
+                    myRole = VoiceRole.LISTENER,
+                    myMicMode = VoiceMicMode.MUTED,
+                    isPttPressed = false,
+                    isDeafened = false,
+                    mutedByHost = false,
+                    myAudioLevel = 0f,
+                    isMySpeaking = false,
+                    isMusicDuckedByVoice = false,
+                    participants = initialVoiceMap,
+                    localPeerVolumes = emptyMap(),
+                    locallyMutedPeers = emptySet(),
+                    showStageSheet = false
+                ),
                 messages = listOf(welcomeSystemMsg),
                 replyingTo = null,
                 peerLastSeenTs = 0L,
@@ -2353,14 +2529,31 @@ class StrangersViewModel(
                 val myEntry = state.groupMembers.firstOrNull { it.anonId == myId }
                 val isHost = room.hostId == myId
                 val listeningMusic = state.sharedMusic.activeTrack != null && state.sharedMusic.hasJoinedListening
+                val gv = state.groupVoice
+                val selfVoice = if (gv.inVoice) {
+                    VoiceParticipant(
+                        anonId = myId,
+                        alias = myAlias,
+                        colorIndex = myColor,
+                        role = gv.myRole,
+                        micMode = gv.myMicMode,
+                        pitchPreset = gv.myPitchPreset,
+                        isSpeaking = gv.isMySpeaking && gv.myRole == VoiceRole.SPEAKER && !gv.mutedByHost,
+                        audioLevel = gv.myAudioLevel,
+                        mutedByHost = gv.mutedByHost,
+                        updatedAtMillis = now
+                    )
+                } else null
 
-                // Refresh our own heartbeat locally and broadcast every ~2-4s
+                // Refresh our own heartbeat locally and broadcast every ~2-4s (includes voice presence)
                 engine.sendGroupHeartbeat(
                     alias = myAlias,
                     colorIndex = myColor,
                     joinedAtMillis = myEntry?.joinedAtMillis ?: room.createdAtMillis,
                     isHost = isHost,
-                    listeningMusic = listeningMusic
+                    listeningMusic = listeningMusic,
+                    inVoice = gv.inVoice,
+                    voiceParticipant = selfVoice
                 )
 
                 // Prune disconnected members (> 10.5s without heartbeat) & run deterministic host failover
@@ -2370,11 +2563,13 @@ class StrangersViewModel(
                 val freshState = _uiState.value
                 val freshRoom = freshState.activeRoom
                 if (tick % 2 == 0 && freshRoom != null && freshRoom.isGroup && freshRoom.isPublic && freshRoom.hostId == myId) {
+                    val voiceCount = freshState.groupVoice.participants.size
                     engine.publishPublicGroupBeacon(
                         room = freshRoom,
                         hostAlias = myAlias,
                         memberCount = freshState.groupMembers.size.coerceAtLeast(1),
-                        activeMusicTitle = freshState.sharedMusic.activeTrack?.title.orEmpty()
+                        activeMusicTitle = freshState.sharedMusic.activeTrack?.title.orEmpty(),
+                        voiceCount = voiceCount
                     )
                 }
             }
@@ -2388,11 +2583,13 @@ class StrangersViewModel(
 
         val staleCutoff = nowMs - 10_500L
         val removedAliases = mutableListOf<String>()
+        val removedIds = mutableListOf<String>()
         val surviving = state.groupMembers.mapNotNull { member ->
             if (member.anonId == state.myAnonId) {
                 member.copy(alias = myResolvedAlias(state), lastHeartbeatMillis = nowMs)
             } else if (member.lastHeartbeatMillis < staleCutoff) {
                 removedAliases.add(member.alias)
+                removedIds.add(member.anonId)
                 null
             } else {
                 member
@@ -2412,6 +2609,8 @@ class StrangersViewModel(
         }
 
         if (removedAliases.isEmpty() && nextHostId == room.hostId) return
+
+        removedIds.forEach { groupVoiceEngine.removePeer(it) }
 
         val normalizedMembers = surviving.map { it.copy(isHost = it.anonId == nextHostId) }
         val updatedRoom = room.copy(
@@ -2435,6 +2634,9 @@ class StrangersViewModel(
                 groupTypingPeers = st.groupTypingPeers.filterKeys { it in survivingIds },
                 isStrangerTyping = st.groupTypingPeers.filterKeys { it in survivingIds }.isNotEmpty(),
                 groupMusicListeners = nextListeners,
+                groupVoice = st.groupVoice.copy(
+                    participants = st.groupVoice.participants.filterKeys { it in survivingIds }
+                ),
                 sharedMusic = st.sharedMusic.copy(
                     peerListening = nextListeners.isNotEmpty(),
                     listenerCount = listenerCount
@@ -2452,7 +2654,8 @@ class StrangersViewModel(
                     room = updatedRoom,
                     hostAlias = myResolvedAlias(),
                     memberCount = normalizedMembers.size,
-                    activeMusicTitle = _uiState.value.sharedMusic.activeTrack?.title.orEmpty()
+                    activeMusicTitle = _uiState.value.sharedMusic.activeTrack?.title.orEmpty(),
+                    voiceCount = _uiState.value.groupVoice.participants.size
                 )
             }
         }
@@ -2516,6 +2719,7 @@ class StrangersViewModel(
             )
         }
 
+        val activeVoiceParticipants = state.groupVoice.participants.values.toList()
         engine.respondGroupJoinAccept(
             requesterId = event.requesterId,
             reqId = event.reqId,
@@ -2525,7 +2729,8 @@ class StrangersViewModel(
             activeAmbientSound = state.activeAmbientSound,
             sharedTrack = state.sharedMusic.activeTrack,
             sharedMusicPlaying = state.sharedMusic.isPlaying,
-            sharedMusicPosSec = currentLiveMusicPositionSec()
+            sharedMusicPosSec = currentLiveMusicPositionSec(),
+            voiceStates = activeVoiceParticipants
         )
 
         if (updatedRoom.isPublic) {
@@ -2533,7 +2738,8 @@ class StrangersViewModel(
                 room = updatedRoom,
                 hostAlias = myResolvedAlias(state),
                 memberCount = updatedMembers.size,
-                activeMusicTitle = state.sharedMusic.activeTrack?.title.orEmpty()
+                activeMusicTitle = state.sharedMusic.activeTrack?.title.orEmpty(),
+                voiceCount = activeVoiceParticipants.size
             )
         }
     }
@@ -2571,10 +2777,18 @@ class StrangersViewModel(
         }
         if (!alreadyIn) {
             appendGroupSystemNote("${member.alias} joined the circle")
+            if (_uiState.value.groupVoice.inVoice) {
+                broadcastMyVoiceState()
+            }
         }
     }
 
-    private fun handleGroupHeartbeat(member: GroupMember, listeningMusic: Boolean) {
+    private fun handleGroupHeartbeat(
+        member: GroupMember,
+        listeningMusic: Boolean,
+        voiceJoined: Boolean? = null,
+        voiceParticipant: VoiceParticipant? = null,
+    ) {
         val state = _uiState.value
         val room = state.activeRoom ?: return
         if (!room.isGroup || member.anonId in state.groupBannedIds) return
@@ -2614,10 +2828,31 @@ class StrangersViewModel(
         relayEngine?.updateCurrentRoomMetadata(updatedRoom)
 
         _uiState.update { st ->
+            val prevVoiceMap = st.groupVoice.participants
+            val nextVoiceMap = when {
+                voiceJoined == true && voiceParticipant != null -> {
+                    val existingVp = prevVoiceMap[member.anonId]
+                    val mergedVp = if (existingVp != null && st.groupVoice.inVoice) {
+                        voiceParticipant.copy(
+                            isSpeaking = existingVp.isSpeaking || voiceParticipant.isSpeaking,
+                            audioLevel = if (existingVp.audioLevel > 0.01f) existingVp.audioLevel else if (voiceParticipant.isSpeaking) 0.35f else 0f
+                        )
+                    } else {
+                        voiceParticipant.copy(audioLevel = if (voiceParticipant.isSpeaking) 0.35f else 0f)
+                    }
+                    prevVoiceMap + (member.anonId to mergedVp)
+                }
+                voiceJoined == false -> {
+                    groupVoiceEngine.removePeer(member.anonId)
+                    prevVoiceMap - member.anonId
+                }
+                else -> prevVoiceMap
+            }
             st.copy(
                 activeRoom = updatedRoom,
                 groupMembers = nextMembers,
                 groupMusicListeners = nextListeners,
+                groupVoice = st.groupVoice.copy(participants = nextVoiceMap),
                 sharedMusic = st.sharedMusic.copy(
                     peerListening = nextListeners.isNotEmpty(),
                     listenerCount = count
@@ -2630,6 +2865,7 @@ class StrangersViewModel(
         val state = _uiState.value
         val room = state.activeRoom ?: return
         if (!room.isGroup) return
+        groupVoiceEngine.removePeer(senderId)
         val wasIn = state.groupMembers.any { it.anonId == senderId }
         val remaining = state.groupMembers.filterNot { it.anonId == senderId }
         _uiState.update { st ->
@@ -2642,6 +2878,7 @@ class StrangersViewModel(
                 groupTypingPeers = nextTyping,
                 isStrangerTyping = nextTyping.isNotEmpty(),
                 groupMusicListeners = nextListeners,
+                groupVoice = st.groupVoice.copy(participants = st.groupVoice.participants - senderId),
                 sharedMusic = st.sharedMusic.copy(
                     peerListening = nextListeners.isNotEmpty(),
                     listenerCount = count
@@ -2677,12 +2914,14 @@ class StrangersViewModel(
             return
         }
 
+        groupVoiceEngine.removePeer(event.targetId)
         _uiState.update { st ->
             st.copy(
                 groupBannedIds = st.groupBannedIds + event.targetId,
                 groupMembers = st.groupMembers.filterNot { it.anonId == event.targetId },
                 groupTypingPeers = st.groupTypingPeers - event.targetId,
-                groupMusicListeners = st.groupMusicListeners - event.targetId
+                groupMusicListeners = st.groupMusicListeners - event.targetId,
+                groupVoice = st.groupVoice.copy(participants = st.groupVoice.participants - event.targetId)
             )
         }
         appendGroupSystemNote("${event.targetAlias} was removed by host")
@@ -2718,13 +2957,15 @@ class StrangersViewModel(
                 return
             }
 
+            groupVoiceEngine.removePeer(event.targetId)
             _uiState.update { st ->
                 st.copy(
                     groupBannedIds = st.groupBannedIds + event.targetId,
                     groupVoteKicks = st.groupVoteKicks - event.targetId,
                     groupMembers = st.groupMembers.filterNot { it.anonId == event.targetId },
                     groupTypingPeers = st.groupTypingPeers - event.targetId,
-                    groupMusicListeners = st.groupMusicListeners - event.targetId
+                    groupMusicListeners = st.groupMusicListeners - event.targetId,
+                    groupVoice = st.groupVoice.copy(participants = st.groupVoice.participants - event.targetId)
                 )
             }
             appendGroupSystemNote("${event.targetAlias} was removed by circle vote (${nextVotes.size}/$threshold)")
@@ -2745,6 +2986,7 @@ class StrangersViewModel(
         val engine = relayEngine ?: return
         if (!room.isGroup || room.hostId != state.myAnonId || targetId == state.myAnonId) return
         val target = state.groupMembers.firstOrNull { it.anonId == targetId } ?: return
+        groupVoiceEngine.removePeer(targetId)
         engine.sendGroupModKick(
             senderAlias = myResolvedAlias(state),
             targetId = targetId,
@@ -2756,6 +2998,7 @@ class StrangersViewModel(
                 groupMembers = st.groupMembers.filterNot { it.anonId == targetId },
                 groupTypingPeers = st.groupTypingPeers - targetId,
                 groupMusicListeners = st.groupMusicListeners - targetId,
+                groupVoice = st.groupVoice.copy(participants = st.groupVoice.participants - targetId),
                 snackbarMessage = "Removed ${target.alias} from circle"
             )
         }
@@ -2781,6 +3024,7 @@ class StrangersViewModel(
         val nextVotes = existingVotes + state.myAnonId
         val threshold = voteKickThreshold(state.groupMembers.size)
         if (nextVotes.size >= threshold) {
+            groupVoiceEngine.removePeer(targetId)
             _uiState.update { st ->
                 st.copy(
                     groupBannedIds = st.groupBannedIds + targetId,
@@ -2788,6 +3032,7 @@ class StrangersViewModel(
                     groupMembers = st.groupMembers.filterNot { it.anonId == targetId },
                     groupTypingPeers = st.groupTypingPeers - targetId,
                     groupMusicListeners = st.groupMusicListeners - targetId,
+                    groupVoice = st.groupVoice.copy(participants = st.groupVoice.participants - targetId),
                     snackbarMessage = "${target.alias} removed by majority vote"
                 )
             }
@@ -2805,14 +3050,698 @@ class StrangersViewModel(
 
     fun toggleMuteGroupMember(targetId: String) {
         if (targetId.isBlank() || targetId == _uiState.value.myAnonId) return
+        val currentlyMuted = targetId in _uiState.value.groupMutedIds
+        val nextMuted = !currentlyMuted
+        groupVoiceEngine.setPeerLocalMute(targetId, nextMuted)
         _uiState.update { st ->
             val targetAlias = st.groupMembers.firstOrNull { it.anonId == targetId }?.alias ?: "Member"
-            val isMuted = targetId in st.groupMutedIds
-            val next = if (isMuted) st.groupMutedIds - targetId else st.groupMutedIds + targetId
+            val nextSet = if (nextMuted) st.groupMutedIds + targetId else st.groupMutedIds - targetId
+            val nextVoiceMuted = if (nextMuted) {
+                st.groupVoice.locallyMutedPeers + targetId
+            } else {
+                st.groupVoice.locallyMutedPeers - targetId
+            }
             st.copy(
-                groupMutedIds = next,
-                snackbarMessage = if (isMuted) "Unmuted $targetAlias" else "Muted $targetAlias on your device"
+                groupMutedIds = nextSet,
+                groupVoice = st.groupVoice.copy(locallyMutedPeers = nextVoiceMuted),
+                snackbarMessage = if (currentlyMuted) "Unmuted $targetAlias" else "Muted $targetAlias on your device"
             )
+        }
+    }
+
+    // --- Group Circle Voice Stage (Opt-In, Max 6 Speakers, Unlimited Listeners) ---
+
+    fun openVoiceStageSheet() {
+        if (_uiState.value.activeRoom?.isGroup == true) {
+            _uiState.update { it.copy(groupVoice = it.groupVoice.copy(showStageSheet = true)) }
+        }
+    }
+
+    fun closeVoiceStageSheet() {
+        _uiState.update { it.copy(groupVoice = it.groupVoice.copy(showStageSheet = false)) }
+    }
+
+    fun joinGroupVoice() {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        if (state.groupVoice.inVoice) return
+
+        val myId = state.myAnonId
+        val myAlias = myResolvedAlias(state)
+        val myColor = myColorIndex(state)
+        val curVoice = state.groupVoice
+
+        groupVoiceEngine.setCleanAudio(curVoice.cleanAudioEnabled)
+        groupVoiceEngine.setPitchDisguise(curVoice.myPitchPreset)
+        groupVoiceEngine.setDeafened(false)
+        groupVoiceEngine.joinSession(curVoice.audioRoute)
+        relayEngine?.setGroupVoiceSubscription(true)
+
+        val selfParticipant = VoiceParticipant(
+            anonId = myId,
+            alias = myAlias,
+            colorIndex = myColor,
+            role = VoiceRole.LISTENER,
+            micMode = VoiceMicMode.MUTED,
+            pitchPreset = curVoice.myPitchPreset,
+            isSpeaking = false,
+            audioLevel = 0f,
+            mutedByHost = false,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+
+        _uiState.update { st ->
+            st.copy(
+                groupVoice = st.groupVoice.copy(
+                    inVoice = true,
+                    myRole = VoiceRole.LISTENER,
+                    myMicMode = VoiceMicMode.MUTED,
+                    isPttPressed = false,
+                    isDeafened = false,
+                    mutedByHost = false,
+                    myAudioLevel = 0f,
+                    isMySpeaking = false,
+                    participants = st.groupVoice.participants + (myId to selfParticipant)
+                )
+            )
+        }
+        broadcastMyVoiceState()
+    }
+
+    fun leaveGroupVoice() {
+        val state = _uiState.value
+        val room = state.activeRoom
+        val wasInVoice = state.groupVoice.inVoice
+        voiceDuckJob?.cancel()
+        voiceDuckJob = null
+        pttReleaseJob?.cancel()
+        pttReleaseJob = null
+
+        if (wasInVoice && room?.isGroup == true) {
+            relayEngine?.sendVoiceState(
+                alias = myResolvedAlias(state),
+                colorIndex = myColorIndex(state),
+                inVoice = false,
+                role = VoiceRole.LISTENER,
+                micMode = VoiceMicMode.MUTED,
+                pitchPreset = state.groupVoice.myPitchPreset,
+                speaking = false,
+                mutedByHost = false
+            )
+        }
+        relayEngine?.setGroupVoiceSubscription(false)
+        groupVoiceEngine.leaveSession()
+
+        _uiState.update { st ->
+            st.copy(
+                groupVoice = st.groupVoice.copy(
+                    inVoice = false,
+                    myRole = VoiceRole.LISTENER,
+                    myMicMode = VoiceMicMode.MUTED,
+                    isPttPressed = false,
+                    isDeafened = false,
+                    mutedByHost = false,
+                    myAudioLevel = 0f,
+                    isMySpeaking = false,
+                    isMusicDuckedByVoice = false,
+                    participants = st.groupVoice.participants - st.myAnonId
+                )
+            )
+        }
+        refreshAudioEngines()
+        val updatedRoom = _uiState.value.activeRoom
+        if (updatedRoom != null && updatedRoom.isGroup && updatedRoom.isPublic && updatedRoom.hostId == state.myAnonId) {
+            relayEngine?.publishPublicGroupBeacon(
+                room = updatedRoom,
+                hostAlias = myResolvedAlias(),
+                memberCount = _uiState.value.groupMembers.size.coerceAtLeast(1),
+                activeMusicTitle = _uiState.value.sharedMusic.activeTrack?.title.orEmpty(),
+                voiceCount = _uiState.value.groupVoice.participants.size
+            )
+        }
+    }
+
+    fun setVoiceMicMode(mode: VoiceMicMode, hasMicPermission: Boolean) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+
+        if (!state.groupVoice.inVoice) {
+            joinGroupVoice()
+        }
+
+        val fresh = _uiState.value
+        val myId = fresh.myAnonId
+        val myAlias = myResolvedAlias(fresh)
+        val myColor = myColorIndex(fresh)
+
+        if (mode == VoiceMicMode.MUTED) {
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+            groupVoiceEngine.setCaptureActive(shouldCapture = false, shouldTransmit = false)
+            _uiState.update { st ->
+                val gv = st.groupVoice
+                val selfEntry = VoiceParticipant(
+                    anonId = myId,
+                    alias = myAlias,
+                    colorIndex = myColor,
+                    role = VoiceRole.LISTENER,
+                    micMode = VoiceMicMode.MUTED,
+                    pitchPreset = gv.myPitchPreset,
+                    isSpeaking = false,
+                    audioLevel = 0f,
+                    mutedByHost = gv.mutedByHost,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                st.copy(
+                    groupVoice = gv.copy(
+                        myRole = VoiceRole.LISTENER,
+                        myMicMode = VoiceMicMode.MUTED,
+                        isPttPressed = false,
+                        isMySpeaking = false,
+                        myAudioLevel = 0f,
+                        participants = gv.participants + (myId to selfEntry)
+                    )
+                )
+            }
+            broadcastMyVoiceState()
+            return
+        }
+
+        if (!hasMicPermission) {
+            onVoiceMicPermissionDenied()
+            return
+        }
+
+        // Enforce 6-speaker live stage cap (listeners remain unlimited)
+        val otherSpeakerCount = fresh.groupVoice.participants.values.count {
+            it.anonId != myId && it.role == VoiceRole.SPEAKER
+        }
+        if (otherSpeakerCount >= MAX_GROUP_VOICE_SPEAKERS) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "All $MAX_GROUP_VOICE_SPEAKERS speaker slots are full — listening in stage"
+                )
+            }
+            return
+        }
+
+        pttReleaseJob?.cancel()
+        pttReleaseJob = null
+        groupVoiceEngine.setDeafened(false)
+        groupVoiceEngine.setCleanAudio(fresh.groupVoice.cleanAudioEnabled)
+        groupVoiceEngine.setPitchDisguise(fresh.groupVoice.myPitchPreset)
+
+        if (mode == VoiceMicMode.OPEN_MIC) {
+            groupVoiceEngine.setCaptureActive(shouldCapture = true, shouldTransmit = true)
+        } else {
+            // PUSH_TO_TALK: pre-warm AudioRecord with transmit gate closed so Hold-to-Talk has 0 ms lag
+            groupVoiceEngine.setCaptureActive(shouldCapture = true, shouldTransmit = false)
+        }
+
+        _uiState.update { st ->
+            val gv = st.groupVoice
+            val selfEntry = VoiceParticipant(
+                anonId = myId,
+                alias = myAlias,
+                colorIndex = myColor,
+                role = VoiceRole.SPEAKER,
+                micMode = mode,
+                pitchPreset = gv.myPitchPreset,
+                isSpeaking = false,
+                audioLevel = 0f,
+                mutedByHost = false,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            st.copy(
+                groupVoice = gv.copy(
+                    myRole = VoiceRole.SPEAKER,
+                    myMicMode = mode,
+                    isPttPressed = false,
+                    isDeafened = false,
+                    mutedByHost = false,
+                    participants = gv.participants + (myId to selfEntry)
+                )
+            )
+        }
+        broadcastMyVoiceState()
+    }
+
+    fun onVoiceMicPermissionDenied() {
+        if (!_uiState.value.groupVoice.inVoice && _uiState.value.activeRoom?.isGroup == true) {
+            joinGroupVoice()
+        }
+        _uiState.update {
+            it.copy(
+                snackbarMessage = "Microphone permission declined — listening in Listen-Only mode"
+            )
+        }
+    }
+
+    fun setVoicePttPressed(pressed: Boolean, hasMicPermission: Boolean) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+
+        if (pressed) {
+            if (!hasMicPermission) {
+                onVoiceMicPermissionDenied()
+                return
+            }
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+
+            if (!state.groupVoice.inVoice) {
+                joinGroupVoice()
+            }
+            val curVoice = _uiState.value.groupVoice
+            if (curVoice.myRole != VoiceRole.SPEAKER || curVoice.myMicMode != VoiceMicMode.PUSH_TO_TALK) {
+                setVoiceMicMode(VoiceMicMode.PUSH_TO_TALK, hasMicPermission = true)
+            }
+            val afterMode = _uiState.value.groupVoice
+            if (afterMode.myRole != VoiceRole.SPEAKER) return
+
+            if (_uiState.value.soundEnabled) {
+                chatSoundEngine.playPttChirp(true)
+            }
+            groupVoiceEngine.setCaptureActive(shouldCapture = true, shouldTransmit = true)
+            _uiState.update { st ->
+                st.copy(groupVoice = st.groupVoice.copy(isPttPressed = true))
+            }
+        } else {
+            if (!_uiState.value.groupVoice.isPttPressed) return
+            _uiState.update { st ->
+                st.copy(groupVoice = st.groupVoice.copy(isPttPressed = false))
+            }
+            pttReleaseJob?.cancel()
+            pttReleaseJob = viewModelScope.launch {
+                // 120 ms hangover so trailing consonant isn't clipped on finger release
+                delay(120L)
+                if (!_uiState.value.groupVoice.isPttPressed &&
+                    _uiState.value.groupVoice.myMicMode == VoiceMicMode.PUSH_TO_TALK
+                ) {
+                    groupVoiceEngine.setTransmittingAllowed(false)
+                    if (_uiState.value.soundEnabled) {
+                        chatSoundEngine.playPttChirp(false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun setVoicePitchPreset(preset: VoicePitchPreset) {
+        groupVoiceEngine.setPitchDisguise(preset)
+        _uiState.update { st ->
+            val gv = st.groupVoice
+            val selfEntry = gv.participants[st.myAnonId]
+            val nextMap = if (selfEntry != null) {
+                gv.participants + (st.myAnonId to selfEntry.copy(pitchPreset = preset))
+            } else gv.participants
+            st.copy(
+                groupVoice = gv.copy(
+                    myPitchPreset = preset,
+                    participants = nextMap
+                ),
+                snackbarMessage = if (preset == VoicePitchPreset.NATURAL)
+                    "Voice disguise off (Natural)"
+                else
+                    "Anonymous voice filter: ${preset.label}"
+            )
+        }
+        if (_uiState.value.groupVoice.inVoice) {
+            broadcastMyVoiceState()
+        }
+    }
+
+    fun toggleVoiceCleanAudio() {
+        val next = !_uiState.value.groupVoice.cleanAudioEnabled
+        groupVoiceEngine.setCleanAudio(next)
+        _uiState.update { st ->
+            st.copy(
+                groupVoice = st.groupVoice.copy(cleanAudioEnabled = next),
+                snackbarMessage = if (next)
+                    "Noise suppression & echo cancellation active"
+                else
+                    "Raw studio mic input enabled"
+            )
+        }
+    }
+
+    fun availableVoiceRoutes(): List<VoiceAudioRoute> = groupVoiceEngine.availableRoutes()
+
+    fun selectVoiceAudioRoute(route: VoiceAudioRoute) {
+        val applied = groupVoiceEngine.applyAudioRoute(route)
+        _uiState.update { st ->
+            st.copy(
+                groupVoice = st.groupVoice.copy(audioRoute = applied),
+                snackbarMessage = "Voice output: ${applied.label}"
+            )
+        }
+    }
+
+    fun cycleVoiceAudioRoute() {
+        val routes = groupVoiceEngine.availableRoutes()
+        if (routes.isEmpty()) return
+        val cur = _uiState.value.groupVoice.audioRoute
+        val idx = routes.indexOf(cur).let { if (it < 0) 0 else it }
+        val nextRoute = routes[(idx + 1) % routes.size]
+        selectVoiceAudioRoute(nextRoute)
+    }
+
+    fun toggleVoiceDeafen() {
+        val cur = _uiState.value.groupVoice
+        val nextDeafened = !cur.isDeafened
+        groupVoiceEngine.setDeafened(nextDeafened)
+        if (nextDeafened) {
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+            groupVoiceEngine.setCaptureActive(shouldCapture = false, shouldTransmit = false)
+        }
+        _uiState.update { st ->
+            val gv = st.groupVoice
+            val myId = st.myAnonId
+            val selfEntry = gv.participants[myId]
+            val nextRole = if (nextDeafened) VoiceRole.LISTENER else gv.myRole
+            val nextMode = if (nextDeafened) VoiceMicMode.MUTED else gv.myMicMode
+            val nextMap = if (selfEntry != null) {
+                gv.participants + (
+                    myId to selfEntry.copy(
+                        role = nextRole,
+                        micMode = nextMode,
+                        isSpeaking = false,
+                        audioLevel = 0f
+                    )
+                )
+            } else gv.participants
+            st.copy(
+                groupVoice = gv.copy(
+                    isDeafened = nextDeafened,
+                    myRole = nextRole,
+                    myMicMode = nextMode,
+                    isPttPressed = false,
+                    isMySpeaking = false,
+                    myAudioLevel = 0f,
+                    isMusicDuckedByVoice = if (nextDeafened) false else gv.isMusicDuckedByVoice,
+                    participants = nextMap
+                ),
+                snackbarMessage = if (nextDeafened) "Voice output deafened & mic muted" else "Voice audio restored"
+            )
+        }
+        refreshAudioEngines()
+        if (_uiState.value.groupVoice.inVoice) {
+            broadcastMyVoiceState()
+        }
+    }
+
+    fun togglePeerLocalVoiceMute(peerId: String) {
+        if (peerId.isBlank() || peerId == _uiState.value.myAnonId) return
+        val currentlyMuted = peerId in _uiState.value.groupVoice.locallyMutedPeers
+        val nextMuted = !currentlyMuted
+        groupVoiceEngine.setPeerLocalMute(peerId, nextMuted)
+        _uiState.update { st ->
+            val alias = st.groupVoice.participants[peerId]?.alias
+                ?: st.groupMembers.firstOrNull { it.anonId == peerId }?.alias
+                ?: "Speaker"
+            val nextSet = if (nextMuted) {
+                st.groupVoice.locallyMutedPeers + peerId
+            } else {
+                st.groupVoice.locallyMutedPeers - peerId
+            }
+            st.copy(
+                groupVoice = st.groupVoice.copy(locallyMutedPeers = nextSet),
+                snackbarMessage = if (nextMuted) "Muted $alias's voice for you" else "Unmuted $alias's voice"
+            )
+        }
+    }
+
+    fun setPeerLocalVoiceVolume(peerId: String, volume: Float) {
+        if (peerId.isBlank() || peerId == _uiState.value.myAnonId) return
+        val clamped = volume.coerceIn(0f, 1.5f)
+        groupVoiceEngine.setPeerLocalVolume(peerId, clamped)
+        val shouldUnmute = clamped > 0.02f && peerId in _uiState.value.groupVoice.locallyMutedPeers
+        if (shouldUnmute) {
+            groupVoiceEngine.setPeerLocalMute(peerId, false)
+        }
+        _uiState.update { st ->
+            val gv = st.groupVoice
+            st.copy(
+                groupVoice = gv.copy(
+                    localPeerVolumes = gv.localPeerVolumes + (peerId to clamped),
+                    locallyMutedPeers = if (shouldUnmute) gv.locallyMutedPeers - peerId else gv.locallyMutedPeers
+                )
+            )
+        }
+    }
+
+    fun hostModerateVoiceSpeaker(targetId: String, action: VoiceModAction) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        val engine = relayEngine ?: return
+        if (!room.isGroup || room.hostId != state.myAnonId || targetId == state.myAnonId) return
+        val targetVp = state.groupVoice.participants[targetId] ?: return
+
+        engine.sendVoiceMod(
+            senderAlias = myResolvedAlias(state),
+            targetId = targetId,
+            targetAlias = targetVp.alias,
+            action = action
+        )
+
+        val updatedVp = when (action) {
+            VoiceModAction.MUTE_MIC -> targetVp.copy(
+                micMode = VoiceMicMode.MUTED,
+                isSpeaking = false,
+                audioLevel = 0f,
+                mutedByHost = true
+            )
+            VoiceModAction.DEMOTE_LISTENER -> targetVp.copy(
+                role = VoiceRole.LISTENER,
+                micMode = VoiceMicMode.MUTED,
+                isSpeaking = false,
+                audioLevel = 0f,
+                mutedByHost = true
+            )
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                groupVoice = st.groupVoice.copy(
+                    participants = st.groupVoice.participants + (targetId to updatedVp)
+                ),
+                snackbarMessage = if (action == VoiceModAction.MUTE_MIC)
+                    "Muted ${targetVp.alias}'s microphone"
+                else
+                    "Moved ${targetVp.alias} to listeners"
+            )
+        }
+        appendGroupSystemNote(
+            if (action == VoiceModAction.MUTE_MIC)
+                "Host muted ${targetVp.alias}'s mic"
+            else
+                "Host moved ${targetVp.alias} to listeners"
+        )
+    }
+
+    private fun broadcastMyVoiceState() {
+        val st = _uiState.value
+        val room = st.activeRoom ?: return
+        if (!room.isGroup) return
+        val gv = st.groupVoice
+        val alias = myResolvedAlias(st)
+        val color = myColorIndex(st)
+        relayEngine?.sendVoiceState(
+            alias = alias,
+            colorIndex = color,
+            inVoice = gv.inVoice,
+            role = gv.myRole,
+            micMode = gv.myMicMode,
+            pitchPreset = gv.myPitchPreset,
+            speaking = gv.inVoice && gv.myRole == VoiceRole.SPEAKER && gv.isMySpeaking && !gv.mutedByHost,
+            mutedByHost = gv.mutedByHost
+        )
+        if (room.hostId == st.myAnonId && room.isPublic) {
+            relayEngine?.publishPublicGroupBeacon(
+                room = room,
+                hostAlias = alias,
+                memberCount = st.groupMembers.size.coerceAtLeast(1),
+                activeMusicTitle = st.sharedMusic.activeTrack?.title.orEmpty(),
+                voiceCount = gv.participants.size
+            )
+        }
+    }
+
+    private fun handleRemoteVoiceState(event: RelayEvent.GroupVoiceStateReceived) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        if (event.senderId in state.groupBannedIds) return
+
+        if (!event.inVoice) {
+            groupVoiceEngine.removePeer(event.senderId)
+            _uiState.update { st ->
+                st.copy(
+                    groupVoice = st.groupVoice.copy(
+                        participants = st.groupVoice.participants - event.senderId
+                    )
+                )
+            }
+        } else {
+            val prev = state.groupVoice.participants[event.senderId]
+            val incoming = event.participant
+            // Enforce 6-speaker stage cap defensively even on remote packets
+            val otherSpeakers = state.groupVoice.participants.values.count {
+                it.anonId != event.senderId && it.role == VoiceRole.SPEAKER
+            }
+            val effectiveRole = if (incoming.role == VoiceRole.SPEAKER && otherSpeakers >= MAX_GROUP_VOICE_SPEAKERS) {
+                VoiceRole.LISTENER
+            } else {
+                incoming.role
+            }
+            val merged = incoming.copy(
+                role = effectiveRole,
+                audioLevel = if (incoming.isSpeaking) maxOf(prev?.audioLevel ?: 0f, 0.35f) else (prev?.audioLevel ?: 0f) * 0.4f
+            )
+            if (incoming.isSpeaking && event.senderId !in state.groupVoice.locallyMutedPeers) {
+                noteVoiceActivityForDucking()
+            }
+            _uiState.update { st ->
+                st.copy(
+                    groupVoice = st.groupVoice.copy(
+                        participants = st.groupVoice.participants + (event.senderId to merged)
+                    )
+                )
+            }
+        }
+
+        val fresh = _uiState.value
+        if (room.hostId == fresh.myAnonId && room.isPublic) {
+            relayEngine?.publishPublicGroupBeacon(
+                room = room,
+                hostAlias = myResolvedAlias(fresh),
+                memberCount = fresh.groupMembers.size.coerceAtLeast(1),
+                activeMusicTitle = fresh.sharedMusic.activeTrack?.title.orEmpty(),
+                voiceCount = fresh.groupVoice.participants.size
+            )
+        }
+    }
+
+    private fun handleRemoteVoiceMod(event: RelayEvent.GroupVoiceModReceived) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        // Verify sender is current circle host
+        if (event.senderId != room.hostId) return
+
+        if (event.targetId == state.myAnonId) {
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+            groupVoiceEngine.setCaptureActive(shouldCapture = false, shouldTransmit = false)
+            _uiState.update { st ->
+                val gv = st.groupVoice
+                val nextRole = if (event.action == VoiceModAction.DEMOTE_LISTENER) VoiceRole.LISTENER else gv.myRole
+                val selfEntry = gv.participants[st.myAnonId]
+                val nextMap = if (selfEntry != null) {
+                    gv.participants + (
+                        st.myAnonId to selfEntry.copy(
+                            role = nextRole,
+                            micMode = VoiceMicMode.MUTED,
+                            isSpeaking = false,
+                            audioLevel = 0f,
+                            mutedByHost = true
+                        )
+                    )
+                } else gv.participants
+                st.copy(
+                    groupVoice = gv.copy(
+                        myRole = nextRole,
+                        myMicMode = VoiceMicMode.MUTED,
+                        isPttPressed = false,
+                        isMySpeaking = false,
+                        myAudioLevel = 0f,
+                        mutedByHost = true,
+                        participants = nextMap
+                    ),
+                    snackbarMessage = if (event.action == VoiceModAction.MUTE_MIC)
+                        "Host muted your microphone"
+                    else
+                        "Host moved you to listeners"
+                )
+            }
+            if (_uiState.value.groupVoice.inVoice) {
+                broadcastMyVoiceState()
+            }
+        } else {
+            _uiState.update { st ->
+                val existing = st.groupVoice.participants[event.targetId] ?: return@update st
+                val updated = when (event.action) {
+                    VoiceModAction.MUTE_MIC -> existing.copy(
+                        micMode = VoiceMicMode.MUTED,
+                        isSpeaking = false,
+                        audioLevel = 0f,
+                        mutedByHost = true
+                    )
+                    VoiceModAction.DEMOTE_LISTENER -> existing.copy(
+                        role = VoiceRole.LISTENER,
+                        micMode = VoiceMicMode.MUTED,
+                        isSpeaking = false,
+                        audioLevel = 0f,
+                        mutedByHost = true
+                    )
+                }
+                st.copy(
+                    groupVoice = st.groupVoice.copy(
+                        participants = st.groupVoice.participants + (event.targetId to updated)
+                    )
+                )
+            }
+        }
+        appendGroupSystemNote(
+            if (event.action == VoiceModAction.MUTE_MIC)
+                "Host muted ${event.targetAlias}'s mic"
+            else
+                "Host moved ${event.targetAlias} to listeners"
+        )
+    }
+
+    private fun handleRemoteVoiceFrame(event: RelayEvent.GroupVoiceFrameReceived) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup || !state.groupVoice.inVoice) return
+        val sid = event.senderId
+        if (sid in state.groupMutedIds || sid in state.blockedUids || sid in state.groupBannedIds) return
+
+        val level = groupVoiceEngine.onEncryptedVoiceFrameDecoded(
+            senderId = sid,
+            seq = event.seq,
+            adpcmBytes = event.adpcmBytes
+        )
+        if (level > 0.02f && sid !in state.groupVoice.locallyMutedPeers) {
+            noteVoiceActivityForDucking()
+        }
+
+        // If a voice frame arrives before their first VOICE_STATE packet, register speaker automatically
+        if (!state.groupVoice.participants.containsKey(sid)) {
+            val member = state.groupMembers.firstOrNull { it.anonId == sid }
+            val fallbackVp = VoiceParticipant(
+                anonId = sid,
+                alias = member?.alias ?: MemberAliasPalette.autoAliasForAnonId(sid),
+                colorIndex = member?.colorIndex ?: MemberAliasPalette.colorIndexForAnonId(sid),
+                role = VoiceRole.SPEAKER,
+                micMode = VoiceMicMode.OPEN_MIC,
+                pitchPreset = if (event.disguised) VoicePitchPreset.VELVET_LOW else VoicePitchPreset.NATURAL,
+                isSpeaking = level > 0.02f,
+                audioLevel = level,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            _uiState.update { st ->
+                if (st.groupVoice.participants.containsKey(sid)) st
+                else st.copy(
+                    groupVoice = st.groupVoice.copy(
+                        participants = st.groupVoice.participants + (sid to fallbackVp)
+                    )
+                )
+            }
         }
     }
 
@@ -3196,11 +4125,17 @@ class StrangersViewModel(
             ?: state.endedSummary?.peerUid
         val isGroupRoom = state.activeRoom?.isGroup == true
 
+        if (isGroupRoom && !peerUid.isNullOrBlank()) {
+            groupVoiceEngine.setPeerLocalMute(peerUid, true)
+        }
         _uiState.update { st ->
             st.copy(
                 showReportDialog = false,
                 reportTargetOverride = null,
                 groupMutedIds = if (isGroupRoom && !peerUid.isNullOrBlank()) st.groupMutedIds + peerUid else st.groupMutedIds,
+                groupVoice = if (isGroupRoom && !peerUid.isNullOrBlank()) {
+                    st.groupVoice.copy(locallyMutedPeers = st.groupVoice.locallyMutedPeers + peerUid)
+                } else st.groupVoice,
                 snackbarMessage = if (overrideMember != null)
                     "Safety report logged (${reason.label}). ${overrideMember.alias} blocked on this device."
                 else
@@ -3246,6 +4181,9 @@ class StrangersViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        voiceDuckJob?.cancel()
+        pttReleaseJob?.cancel()
+        groupVoiceEngine.leaveSession()
         ambientEngine.release()
         chatSoundEngine.release()
         streamAudioPlayer.release()

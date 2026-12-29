@@ -64,6 +64,26 @@ class ChatSoundEngine {
         )
     }
 
+    private val pttDownPcm: ShortArray by lazy {
+        synthesizeSequence(
+            durationSec = 0.085,
+            notes = listOf(
+                ToneNote(freqHz = 620.0, startSec = 0.0, decay = 36.0, amp = 0.12),
+                ToneNote(freqHz = 830.0, startSec = 0.028, decay = 34.0, amp = 0.13)
+            )
+        )
+    }
+
+    private val pttUpPcm: ShortArray by lazy {
+        synthesizeSequence(
+            durationSec = 0.075,
+            notes = listOf(
+                ToneNote(freqHz = 640.0, startSec = 0.0, decay = 40.0, amp = 0.10),
+                ToneNote(freqHz = 480.0, startSec = 0.025, decay = 38.0, amp = 0.10)
+            )
+        )
+    }
+
     fun playIncomingChime() {
         val now = System.currentTimeMillis()
         if (now - lastIncomingMs < 260L) return
@@ -82,6 +102,10 @@ class ChatSoundEngine {
 
     fun playMatchChime() {
         playPcmAsync(matchPcm, sleepMs = 500L)
+    }
+
+    fun playPttChirp(pressed: Boolean) {
+        playPcmAsync(if (pressed) pttDownPcm else pttUpPcm, sleepMs = 95L)
     }
 
     fun release() {

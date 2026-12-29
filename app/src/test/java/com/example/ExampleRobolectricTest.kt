@@ -3,15 +3,28 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ChatMessage
+import com.example.data.GroupVoiceState
+import com.example.data.MAX_GROUP_VOICE_SPEAKERS
 import com.example.data.MemberAliasPalette
 import com.example.data.ReplyQuote
 import com.example.data.RitualPayloadCodec
+import com.example.data.VoiceMicMode
+import com.example.data.VoiceParticipant
+import com.example.data.VoicePitchPreset
+import com.example.data.VoiceRole
+import com.example.data.audio.GranularPitchShifter
+import com.example.data.audio.ImaAdpcmCodec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -24,6 +37,8 @@ class ExampleRobolectricTest {
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
     val groupsNav = context.getString(R.string.groups_nav_label)
     assertEquals("Groups", groupsNav)
+    val voiceJoin = context.getString(R.string.voice_join_action)
+    assertEquals("Join Voice", voiceJoin)
   }
 
   @Test
@@ -86,5 +101,89 @@ class ExampleRobolectricTest {
     assertEquals("Late Night Tong", previewDecoded.groupTitle)
     assertEquals(7, previewDecoded.peakMembers)
     assertEquals("Coral Owl: Hey @Sage Fox welcome to the circle!", previewDecoded.preview)
+  }
+
+  @Test
+  fun `ima adpcm 364 byte speech frame round trip preserves waveform and rms`() {
+    val pcm = ShortArray(ImaAdpcmCodec.FRAME_SAMPLES) { idx ->
+      val t = idx.toDouble() / ImaAdpcmCodec.SAMPLE_RATE_HZ.toDouble()
+      val speechWave = 0.45 * sin(2.0 * PI * 240.0 * t) + 0.20 * sin(2.0 * PI * 520.0 * t)
+      (speechWave * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+    }
+    val encoderState = ImaAdpcmCodec.EncoderState()
+    val encoded = ImaAdpcmCodec.encodeFrame(pcm, encoderState)
+    assertEquals(364, encoded.size)
+
+    val decoded = ImaAdpcmCodec.decodeFrame(encoded)
+    assertNotNull(decoded)
+    assertEquals(ImaAdpcmCodec.FRAME_SAMPLES, decoded!!.samples.size)
+    assertTrue("Expected positive speech RMS", decoded.rms > 0.20f)
+
+    // Verify low mean absolute error after predictor convergence (skipping first 40 warmup samples)
+    var errSum = 0.0
+    for (i in 40 until ImaAdpcmCodec.FRAME_SAMPLES) {
+      errSum += abs(pcm[i].toInt() - decoded.samples[i].toInt())
+    }
+    val mae = errSum / (ImaAdpcmCodec.FRAME_SAMPLES - 40).toDouble()
+    assertTrue("Expected low ADPCM reconstruction error, got MAE=$mae", mae < 1800.0)
+  }
+
+  @Test
+  fun `granular pitch shifter produces bounded non silent output for velvet low and mist high`() {
+    for (preset in listOf(VoicePitchPreset.VELVET_LOW, VoicePitchPreset.MIST_HIGH)) {
+      val shifter = GranularPitchShifter(ImaAdpcmCodec.SAMPLE_RATE_HZ)
+      var energy = 0.0
+      repeat(4) { frameIdx ->
+        val frame = ShortArray(ImaAdpcmCodec.FRAME_SAMPLES) { s ->
+          val globalSample = frameIdx * ImaAdpcmCodec.FRAME_SAMPLES + s
+          val t = globalSample.toDouble() / ImaAdpcmCodec.SAMPLE_RATE_HZ.toDouble()
+          (0.5 * sin(2.0 * PI * 210.0 * t) * 32767.0).toInt().toShort()
+        }
+        shifter.processInPlace(frame, frame.size, preset.ratio)
+        if (frameIdx >= 2) {
+          for (sample in frame) {
+            val norm = sample.toDouble() / 32768.0
+            energy += norm * norm
+          }
+        }
+      }
+      val rms = sqrt(energy / (2.0 * ImaAdpcmCodec.FRAME_SAMPLES))
+      assertTrue("Expected audible pitch-shifted output for ${preset.name}, got rms=$rms", rms in 0.15..0.85)
+    }
+  }
+
+  @Test
+  fun `group voice state counts active speakers and listeners within 6 speaker cap`() {
+    assertEquals(6, MAX_GROUP_VOICE_SPEAKERS)
+    val participants = buildMap {
+      for (i in 1..4) {
+        put(
+          "sp_$i",
+          VoiceParticipant(
+            anonId = "sp_$i",
+            alias = "Speaker $i",
+            colorIndex = i % 8,
+            role = VoiceRole.SPEAKER,
+            micMode = VoiceMicMode.OPEN_MIC,
+            isSpeaking = i == 1
+          )
+        )
+      }
+      for (i in 1..5) {
+        put(
+          "ls_$i",
+          VoiceParticipant(
+            anonId = "ls_$i",
+            alias = "Listener $i",
+            colorIndex = i % 8,
+            role = VoiceRole.LISTENER,
+            micMode = VoiceMicMode.MUTED
+          )
+        )
+      }
+    }
+    val voiceState = GroupVoiceState(inVoice = true, participants = participants)
+    assertEquals(4, voiceState.activeSpeakerCount)
+    assertEquals(5, voiceState.listenerCount)
   }
 }

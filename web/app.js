@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=15")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=16")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=15${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=16${window.location.hash}`);
   }
 })();
 
@@ -742,12 +742,27 @@ class WebMusicController {
     this.audio.preload = "none";
     this.loadedAudioUrl = "";
     this.activeSourceType = null;
+    this.isDucked = false;
 
     this.audio.addEventListener("ended", () => {
       if (this.activeSourceType === "PREVIEW") {
         this.onPreviewEnded?.();
       }
     });
+  }
+
+  setDucked(ducked) {
+    const next = Boolean(ducked);
+    if (this.isDucked === next) return;
+    this.isDucked = next;
+    try {
+      this.audio.volume = next ? 0.22 : 1.0;
+    } catch {}
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.setVolume?.(next ? 22 : 100);
+      } catch {}
+    }
   }
 
   ensureYouTubeApi() {
@@ -901,6 +916,7 @@ class WebMusicController {
     if (!/^https:\/\//i.test(url)) return;
 
     this.audio.muted = Boolean(muted);
+    this.audio.volume = this.isDucked ? 0.22 : 1.0;
     if (this.loadedAudioUrl !== url) {
       this.loadedAudioUrl = url;
       this.audio.src = url;
@@ -944,6 +960,7 @@ class WebMusicController {
     try {
       if (muted) this.ytPlayer.mute();
       else this.ytPlayer.unMute();
+      this.ytPlayer.setVolume?.(this.isDucked ? 22 : 100);
 
       if (this.loadedYtId !== videoId) {
         this.loadedYtId = videoId;
@@ -2149,9 +2166,1906 @@ class WebNotificationSoundEngine {
     this.playToneStep(ctx, 783.99, 0.12, 0.16, 0.115, "triangle");
     this.playToneStep(ctx, 1046.5, 0.18, 0.24, 0.11, "sine");
   }
+
+  playPttChirp(keyDown = true) {
+    if (!prefs.soundEnabled) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    if (keyDown) {
+      this.playToneStep(ctx, 540, 0, 0.045, 0.045, "sine");
+      this.playToneStep(ctx, 720, 0.03, 0.05, 0.04, "sine");
+    } else {
+      this.playToneStep(ctx, 620, 0, 0.045, 0.035, "sine");
+    }
+  }
 }
 
 const notifSounds = new WebNotificationSoundEngine();
+
+// ============================================================================
+// 5B. GROUP CIRCLE VOICE ENGINE (IMA-ADPCM 4-BIT CODEC + PITCH DISGUISE + WEBRTC P2P + RELAY)
+// ============================================================================
+const MAX_GROUP_VOICE_SPEAKERS = 6;
+const VOICE_RELAY_SAMPLE_RATE = 12000;
+const VOICE_RELAY_FRAME_SAMPLES = 720; // 60ms @ 12000 Hz
+const VOICE_RELAY_FRAME_BYTES = 364; // 4-byte sync header + 360 ADPCM nibble bytes
+const VOICE_DUCK_HOLD_MS = 650;
+
+const VOICE_PITCH_RATIOS = {
+  NATURAL: 1.0,
+  VELVET_LOW: 0.84,
+  MIST_HIGH: 1.18,
+};
+
+const IMA_INDEX_TABLE = new Int8Array([
+  -1, -1, -1, -1, 2, 4, 6, 8,
+  -1, -1, -1, -1, 2, 4, 6, 8,
+]);
+
+const IMA_STEP_TABLE = new Int16Array([
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+  19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+  130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+  337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+  876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+  2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+  5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+  15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+]);
+
+function encodeImaAdpcmFrame(pcmSamples, encState) {
+  let predictor = encState.predictor | 0;
+  let stepIndex = Math.max(0, Math.min(88, encState.stepIndex | 0));
+  const out = new Uint8Array(VOICE_RELAY_FRAME_BYTES);
+  out[0] = predictor & 0xff;
+  out[1] = (predictor >> 8) & 0xff;
+  out[2] = stepIndex & 0xff;
+  out[3] = 0;
+
+  let packedByte = 0;
+  for (let i = 0; i < VOICE_RELAY_FRAME_SAMPLES; i++) {
+    const sample = pcmSamples[i] | 0;
+    const step = IMA_STEP_TABLE[stepIndex];
+    let diff = sample - predictor;
+    let code = 0;
+    if (diff < 0) {
+      code = 8;
+      diff = -diff;
+    }
+    let vpdiff = step >> 3;
+    if (diff >= step) {
+      code |= 4;
+      diff -= step;
+      vpdiff += step;
+    }
+    const halfStep = step >> 1;
+    if (diff >= halfStep) {
+      code |= 2;
+      diff -= halfStep;
+      vpdiff += halfStep;
+    }
+    const quarterStep = step >> 2;
+    if (diff >= quarterStep) {
+      code |= 1;
+      vpdiff += quarterStep;
+    }
+    if ((code & 8) !== 0) predictor -= vpdiff;
+    else predictor += vpdiff;
+
+    if (predictor > 32767) predictor = 32767;
+    else if (predictor < -32768) predictor = -32768;
+
+    stepIndex += IMA_INDEX_TABLE[code];
+    if (stepIndex < 0) stepIndex = 0;
+    else if (stepIndex > 88) stepIndex = 88;
+
+    if ((i & 1) === 0) {
+      packedByte = code & 0x0f;
+    } else {
+      out[4 + (i >> 1)] = packedByte | ((code & 0x0f) << 4);
+    }
+  }
+  encState.predictor = predictor;
+  encState.stepIndex = stepIndex;
+  return out;
+}
+
+function decodeImaAdpcmFrame(bytes) {
+  if (!bytes || bytes.length < VOICE_RELAY_FRAME_BYTES) return null;
+  let predictor = (bytes[0] | (bytes[1] << 8));
+  if (predictor & 0x8000) predictor -= 0x10000;
+  let stepIndex = Math.max(0, Math.min(88, bytes[2] & 0xff));
+  const out = new Float32Array(VOICE_RELAY_FRAME_SAMPLES);
+  let sumSq = 0;
+
+  for (let i = 0; i < VOICE_RELAY_FRAME_SAMPLES; i++) {
+    const rawByte = bytes[4 + (i >> 1)];
+    const code = (i & 1) === 0 ? (rawByte & 0x0f) : ((rawByte >> 4) & 0x0f);
+    const step = IMA_STEP_TABLE[stepIndex];
+    let vpdiff = step >> 3;
+    if ((code & 4) !== 0) vpdiff += step;
+    if ((code & 2) !== 0) vpdiff += step >> 1;
+    if ((code & 1) !== 0) vpdiff += step >> 2;
+
+    if ((code & 8) !== 0) predictor -= vpdiff;
+    else predictor += vpdiff;
+
+    if (predictor > 32767) predictor = 32767;
+    else if (predictor < -32768) predictor = -32768;
+
+    stepIndex += IMA_INDEX_TABLE[code];
+    if (stepIndex < 0) stepIndex = 0;
+    else if (stepIndex > 88) stepIndex = 88;
+
+    const norm = predictor / 32768;
+    out[i] = norm;
+    sumSq += norm * norm;
+  }
+  const rms = Math.sqrt(sumSq / VOICE_RELAY_FRAME_SAMPLES);
+  return { samples: out, rms };
+}
+
+class GranularPitchDisguiseProcessor {
+  constructor(sampleRate) {
+    this.sampleRate = sampleRate || 48000;
+    this.grainSize = Math.max(256, Math.round(this.sampleRate * 0.036));
+    this.bufLen = this.grainSize * 4;
+    this.ring = new Float32Array(this.bufLen);
+    this.writePos = 0;
+    this.phasor = 0;
+  }
+
+  reset() {
+    this.ring.fill(0);
+    this.writePos = 0;
+    this.phasor = 0;
+  }
+
+  readInterpolated(delaySamples) {
+    let pos = this.writePos - 1 - delaySamples;
+    while (pos < 0) pos += this.bufLen;
+    const idx0 = Math.floor(pos) % this.bufLen;
+    const idx1 = (idx0 + 1) % this.bufLen;
+    const frac = pos - Math.floor(pos);
+    return this.ring[idx0] * (1 - frac) + this.ring[idx1] * frac;
+  }
+
+  processBlock(input, output, ratio) {
+    const n = input.length;
+    if (Math.abs(ratio - 1.0) < 0.005) {
+      for (let i = 0; i < n; i++) {
+        const s = input[i];
+        this.ring[this.writePos] = s;
+        this.writePos = (this.writePos + 1) % this.bufLen;
+        output[i] = s;
+      }
+      return;
+    }
+
+    const delta = (1.0 - ratio) / this.grainSize;
+    const twoPi = Math.PI * 2;
+    for (let i = 0; i < n; i++) {
+      this.ring[this.writePos] = input[i];
+      const delayA = this.phasor * this.grainSize;
+      const phaseB = (this.phasor + 0.5) >= 1.0 ? (this.phasor - 0.5) : (this.phasor + 0.5);
+      const delayB = phaseB * this.grainSize;
+
+      const sA = this.readInterpolated(delayA);
+      const sB = this.readInterpolated(delayB);
+      const wA = 0.5 - 0.5 * Math.cos(twoPi * this.phasor);
+      const wB = 1.0 - wA;
+      output[i] = sA * wA + sB * wB;
+
+      this.writePos = (this.writePos + 1) % this.bufLen;
+      this.phasor += delta;
+      this.phasor -= Math.floor(this.phasor);
+    }
+  }
+}
+
+const RTC_ICE_CONFIG = {
+  iceServers: [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+  ],
+};
+
+let groupVoice = {
+  inVoice: false,
+  myRole: "LISTENER", // "LISTENER" | "SPEAKER"
+  myMicMode: "MUTED", // "MUTED" | "OPEN_MIC" | "PUSH_TO_TALK"
+  isPttPressed: false,
+  pttReleaseHoldUntilMs: 0,
+  myPitchPreset: "NATURAL", // "NATURAL" | "VELVET_LOW" | "MIST_HIGH"
+  cleanAudioEnabled: true,
+  isDeafened: false,
+  selectedSinkId: "",
+  mutedByHost: false,
+  myAudioLevel: 0,
+  mySpeakingUntilMs: 0,
+  lastSpeakingBroadcast: false,
+  lastVoiceDuckUntilMs: 0,
+  isDuckingApplied: false,
+  relaySeq: 0,
+  subscribedVoiceTopic: null,
+  participants: new Map(), // anonId -> { anonId, alias, colorIndex, role, micMode, pitchPreset, speaking, audioLevel, speakingUntilMs, mutedByHost, transport, updatedAtMs }
+  localPeerVolumes: new Map(), // anonId -> 0.0 .. 1.5 (default 1.0)
+  locallyMutedPeers: new Set(),
+};
+
+class WebGroupVoiceEngine {
+  constructor() {
+    this.ctx = null;
+    this.masterOutGain = null;
+    this.sinkDest = null;
+    this.sinkAudioEl = null;
+
+    this.micStream = null;
+    this.micSource = null;
+    this.highpassNode = null;
+    this.dspNode = null;
+    this.rtcOutDest = null;
+    this.silentTapGain = null;
+    this.pitchProcessor = null;
+    this.micCleanSetting = true;
+
+    this.vadNoiseFloor = 0.0045;
+    this.vadHoldUntilMs = 0;
+    this.resampleCarry = 0;
+    this.pcm12kFrame = new Int16Array(VOICE_RELAY_FRAME_SAMPLES);
+    this.pcm12kOffset = 0;
+    this.adpcmEncState = { predictor: 0, stepIndex: 0 };
+
+    this.peerMixNodes = new Map(); // peerId -> { gainNode, analyser, timeBuf, nextPlayTime, lastSeq }
+    this.peerRtc = new Map(); // peerId -> { pc, makingOffer, ignoreOffer, isAudioConnected, dummyAudio, remoteSource, pendingCandidates }
+    this.meterTimer = null;
+  }
+
+  ensureContext() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.masterOutGain = this.ctx.createGain();
+      this.masterOutGain.gain.value = groupVoice.isDeafened ? 0 : 1.0;
+
+      // If browser supports setSinkId on HTMLAudioElement, route master mix through sinkAudioEl when custom sink selected
+      this.masterOutGain.connect(this.ctx.destination);
+
+      this.rtcOutDest = this.ctx.createMediaStreamDestination();
+      this.pitchProcessor = new GranularPitchDisguiseProcessor(this.ctx.sampleRate);
+    }
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  async applyOutputSink(sinkId) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (typeof ctx.setSinkId === "function") {
+      try {
+        await ctx.setSinkId(sinkId || "");
+        groupVoice.selectedSinkId = sinkId || "";
+      } catch {}
+    }
+  }
+
+  setDeafened(deafened) {
+    if (this.ctx && this.masterOutGain) {
+      this.masterOutGain.gain.setTargetAtTime(deafened ? 0 : 1.0, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  ensurePeerMix(peerId) {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    let entry = this.peerMixNodes.get(peerId);
+    if (!entry) {
+      const gainNode = ctx.createGain();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      gainNode.connect(analyser);
+      analyser.connect(this.masterOutGain);
+      entry = {
+        gainNode,
+        analyser,
+        timeBuf: new Float32Array(256),
+        nextPlayTime: 0,
+        lastSeq: -1,
+      };
+      this.peerMixNodes.set(peerId, entry);
+      this.refreshPeerGain(peerId);
+    }
+    return entry;
+  }
+
+  refreshPeerGain(peerId) {
+    const entry = this.peerMixNodes.get(peerId);
+    if (!entry || !this.ctx) return;
+    const blockedOrChatMuted =
+      Boolean(activeRoom?.mutedPeerIds?.has(peerId)) ||
+      Boolean(activeRoom?.bannedIds?.has(peerId)) ||
+      prefs.blockedIds.includes(peerId);
+    const voiceMuted = groupVoice.locallyMutedPeers.has(peerId);
+    const vol = groupVoice.localPeerVolumes.has(peerId)
+      ? groupVoice.localPeerVolumes.get(peerId)
+      : 1.0;
+    const effective = blockedOrChatMuted || voiceMuted || groupVoice.isDeafened ? 0 : vol;
+    entry.gainNode.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.04);
+  }
+
+  refreshAllPeerGains() {
+    for (const peerId of this.peerMixNodes.keys()) {
+      this.refreshPeerGain(peerId);
+    }
+  }
+
+  async ensureMicCapture(cleanAudio = true) {
+    const ctx = this.ensureContext();
+    if (!ctx) throw new Error("Web Audio unavailable");
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      throw new Error("Microphone access requires HTTPS or localhost");
+    }
+
+    if (this.micStream && this.micCleanSetting !== cleanAudio) {
+      this.releaseMicCapture();
+    }
+    if (this.micStream && this.dspNode) {
+      return true;
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: Boolean(cleanAudio),
+        noiseSuppression: Boolean(cleanAudio),
+        autoGainControl: Boolean(cleanAudio),
+        channelCount: 1,
+      },
+      video: false,
+    });
+
+    this.micCleanSetting = Boolean(cleanAudio);
+    this.micStream = stream;
+    this.micSource = ctx.createMediaStreamSource(stream);
+    this.highpassNode = ctx.createBiquadFilter();
+    this.highpassNode.type = "highpass";
+    this.highpassNode.frequency.value = 85;
+    this.highpassNode.Q.value = 0.707;
+
+    this.dspNode = ctx.createScriptProcessor(2048, 1, 1);
+    this.silentTapGain = ctx.createGain();
+    this.silentTapGain.gain.value = 0;
+
+    this.pitchProcessor?.reset();
+    this.pcm12kOffset = 0;
+    this.resampleCarry = 0;
+    this.adpcmEncState = { predictor: 0, stepIndex: 0 };
+
+    this.dspNode.onaudioprocess = (ev) => this.handleMicAudioBlock(ev);
+
+    this.micSource.connect(this.highpassNode);
+    this.highpassNode.connect(this.dspNode);
+    this.dspNode.connect(this.rtcOutDest);
+    // Keep ScriptProcessor clocked consistently across Safari & Chrome without audible self-loopback
+    this.dspNode.connect(this.silentTapGain);
+    this.silentTapGain.connect(ctx.destination);
+
+    this.attachOutgoingTrackToAllPeers();
+    return true;
+  }
+
+  releaseMicCapture() {
+    if (this.dspNode) {
+      try {
+        this.dspNode.onaudioprocess = null;
+        this.dspNode.disconnect();
+      } catch {}
+      this.dspNode = null;
+    }
+    if (this.highpassNode) {
+      try {
+        this.highpassNode.disconnect();
+      } catch {}
+      this.highpassNode = null;
+    }
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {}
+      this.micSource = null;
+    }
+    if (this.silentTapGain) {
+      try {
+        this.silentTapGain.disconnect();
+      } catch {}
+      this.silentTapGain = null;
+    }
+    if (this.micStream) {
+      for (const tr of this.micStream.getTracks()) {
+        try {
+          tr.stop();
+        } catch {}
+      }
+      this.micStream = null;
+    }
+    groupVoice.myAudioLevel = 0;
+    groupVoice.mySpeakingUntilMs = 0;
+  }
+
+  handleMicAudioBlock(ev) {
+    const input = ev.inputBuffer.getChannelData(0);
+    const output = ev.outputBuffer.getChannelData(0);
+    const len = input.length;
+    const now = Date.now();
+
+    const canSpeak =
+      groupVoice.inVoice &&
+      groupVoice.myRole === "SPEAKER" &&
+      !groupVoice.mutedByHost &&
+      (groupVoice.myMicMode === "OPEN_MIC" ||
+        (groupVoice.myMicMode === "PUSH_TO_TALK" &&
+          (groupVoice.isPttPressed || now < groupVoice.pttReleaseHoldUntilMs)));
+
+    if (!canSpeak) {
+      output.fill(0);
+      groupVoice.myAudioLevel *= 0.65;
+      return;
+    }
+
+    let sumSq = 0;
+    for (let i = 0; i < len; i++) {
+      const s = input[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / len);
+
+    // Adaptive noise floor tracking during quiet segments
+    if (rms < this.vadNoiseFloor * 1.6) {
+      this.vadNoiseFloor = this.vadNoiseFloor * 0.96 + Math.max(0.0022, rms) * 0.04;
+    }
+    const threshold = Math.max(0.0085, Math.min(0.032, this.vadNoiseFloor * 2.55));
+    const isPtt = groupVoice.myMicMode === "PUSH_TO_TALK";
+    if (isPtt || rms >= threshold) {
+      this.vadHoldUntilMs = now + (isPtt ? 120 : 280);
+    }
+
+    const gateOpen = isPtt || now < this.vadHoldUntilMs;
+    if (!gateOpen) {
+      output.fill(0);
+      groupVoice.myAudioLevel *= 0.7;
+      return;
+    }
+
+    const ratio = VOICE_PITCH_RATIOS[groupVoice.myPitchPreset] || 1.0;
+    this.pitchProcessor.processBlock(input, output, ratio);
+
+    const visualLevel = Math.min(1, rms * 11.5);
+    groupVoice.myAudioLevel = groupVoice.myAudioLevel * 0.35 + visualLevel * 0.65;
+    if (rms >= threshold * 0.75 || (isPtt && rms >= 0.004)) {
+      groupVoice.mySpeakingUntilMs = now + 260;
+      noteVoiceSpeechForDucking();
+    }
+
+    // Downsample pitch-disguised output to 12 kHz IMA-ADPCM ONLY if at least one voice peer lacks direct P2P WebRTC
+    if (this.shouldTransmitRelayFallback()) {
+      const inRate = this.ctx ? this.ctx.sampleRate : 48000;
+      const step = inRate / VOICE_RELAY_SAMPLE_RATE;
+      let idx = this.resampleCarry;
+      while (idx < len) {
+        const i0 = Math.floor(idx);
+        const i1 = Math.min(len - 1, i0 + 1);
+        const frac = idx - i0;
+        const sampleF = output[i0] * (1 - frac) + output[i1] * frac;
+        const clamped = Math.max(-1, Math.min(1, sampleF));
+        this.pcm12kFrame[this.pcm12kOffset++] = Math.round(clamped * 32767);
+        if (this.pcm12kOffset >= VOICE_RELAY_FRAME_SAMPLES) {
+          this.pcm12kOffset = 0;
+          const adpcmBytes = encodeImaAdpcmFrame(this.pcm12kFrame, this.adpcmEncState);
+          publishEncryptedVoiceRelayFrame(adpcmBytes);
+        }
+        idx += step;
+      }
+      this.resampleCarry = idx - len;
+    } else {
+      this.pcm12kOffset = 0;
+    }
+  }
+
+  shouldTransmitRelayFallback() {
+    if (!activeRoom?.isGroup || !groupVoice.inVoice) return false;
+    let hasOtherVoiceParticipants = false;
+    for (const [peerId] of groupVoice.participants.entries()) {
+      if (peerId === prefs.anonId) continue;
+      hasOtherVoiceParticipants = true;
+      const rtcEntry = this.peerRtc.get(peerId);
+      if (!rtcEntry || !rtcEntry.isAudioConnected) {
+        return true;
+      }
+    }
+    // Even if a listener just joined and their first VOICE_STATE is in-flight, transmit if room has >1 member and no RTC peer covers everyone
+    if (!hasOtherVoiceParticipants && (activeRoom.members?.size || 1) > 1) {
+      return true;
+    }
+    return false;
+  }
+
+  pushIncomingRelayFrame(senderId, seq, adpcmBytes) {
+    if (!groupVoice.inVoice || !activeRoom?.isGroup || senderId === prefs.anonId) return;
+    if (
+      activeRoom.bannedIds.has(senderId) ||
+      activeRoom.mutedPeerIds.has(senderId) ||
+      prefs.blockedIds.includes(senderId)
+    ) {
+      return;
+    }
+    // Deduplicate: if direct P2P WebRTC stream from senderId is actively connected, ignore relay fallback frame!
+    const rtc = this.peerRtc.get(senderId);
+    if (rtc && rtc.isAudioConnected) {
+      return;
+    }
+
+    const decoded = decodeImaAdpcmFrame(adpcmBytes);
+    if (!decoded) return;
+
+    const mix = this.ensurePeerMix(senderId);
+    if (!mix || !this.ctx) return;
+
+    const nowTime = this.ctx.currentTime;
+    // Adaptive jitter buffer: 85ms initial cushion; catch up if drift exceeds 320ms
+    const isDiscontinuous = mix.nextPlayTime < nowTime + 0.01 || mix.nextPlayTime > nowTime + 0.34;
+    if (isDiscontinuous) {
+      mix.nextPlayTime = nowTime + 0.085;
+      // Soft 16-sample onset ramp to prevent click
+      for (let i = 0; i < 16; i++) {
+        decoded.samples[i] *= i / 16;
+      }
+    }
+
+    if (!groupVoice.isDeafened && !groupVoice.locallyMutedPeers.has(senderId)) {
+      const audioBuf = this.ctx.createBuffer(1, VOICE_RELAY_FRAME_SAMPLES, VOICE_RELAY_SAMPLE_RATE);
+      audioBuf.copyToChannel(decoded.samples, 0);
+      const src = this.ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(mix.gainNode);
+      src.start(mix.nextPlayTime);
+    }
+    mix.nextPlayTime += VOICE_RELAY_FRAME_SAMPLES / VOICE_RELAY_SAMPLE_RATE;
+    mix.lastSeq = seq;
+
+    const nowMs = Date.now();
+    let p = groupVoice.participants.get(senderId);
+    if (!p) {
+      p = {
+        anonId: senderId,
+        alias: resolveGroupSenderAlias(senderId),
+        colorIndex: colorIndexForAnonId(senderId),
+        role: "SPEAKER",
+        micMode: "OPEN_MIC",
+        pitchPreset: "NATURAL",
+        speaking: true,
+        audioLevel: 0,
+        speakingUntilMs: 0,
+        mutedByHost: false,
+        transport: "ENCRYPTED_RELAY",
+        updatedAtMs: nowMs,
+      };
+      groupVoice.participants.set(senderId, p);
+    } else if (p.transport !== "P2P_RTC") {
+      p.transport = "ENCRYPTED_RELAY";
+    }
+    p.updatedAtMs = nowMs;
+    const lvl = Math.min(1, decoded.rms * 9.5);
+    p.audioLevel = p.audioLevel * 0.3 + lvl * 0.7;
+    if (decoded.rms > 0.005) {
+      p.speakingUntilMs = nowMs + 260;
+      p.speaking = true;
+      if (!groupVoice.locallyMutedPeers.has(senderId)) {
+        noteVoiceSpeechForDucking();
+      }
+    }
+  }
+
+  attachOutgoingTrackToAllPeers() {
+    if (!this.rtcOutDest) return;
+    const outStream = this.rtcOutDest.stream;
+    const outTrack = outStream.getAudioTracks()[0];
+    if (!outTrack) return;
+    for (const entry of this.peerRtc.values()) {
+      const senders = entry.pc.getSenders();
+      const audioSender = senders.find((s) => s.track && s.track.kind === "audio");
+      if (audioSender) {
+        audioSender.replaceTrack(outTrack).catch(() => {});
+      } else {
+        try {
+          entry.pc.addTrack(outTrack, outStream);
+        } catch {}
+      }
+    }
+  }
+
+  syncRtcMesh() {
+    if (!groupVoice.inVoice || !activeRoom?.isGroup || typeof RTCPeerConnection === "undefined") {
+      this.closeAllRtcPeers();
+      return;
+    }
+    this.ensureContext();
+
+    const activeVoicePeerIds = new Set();
+    for (const [peerId] of groupVoice.participants.entries()) {
+      if (peerId === prefs.anonId) continue;
+      if (activeRoom.bannedIds.has(peerId) || prefs.blockedIds.includes(peerId)) continue;
+      activeVoicePeerIds.add(peerId);
+      if (!this.peerRtc.has(peerId)) {
+        this.createRtcPeer(peerId);
+      }
+    }
+
+    for (const peerId of Array.from(this.peerRtc.keys())) {
+      if (!activeVoicePeerIds.has(peerId)) {
+        this.closeRtcPeer(peerId);
+      }
+    }
+  }
+
+  createRtcPeer(peerId) {
+    if (typeof RTCPeerConnection === "undefined" || !activeRoom?.isGroup) return null;
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+
+    const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
+    const entry = {
+      pc,
+      makingOffer: false,
+      ignoreOffer: false,
+      isAudioConnected: false,
+      dummyAudio: null,
+      remoteSource: null,
+      pendingCandidates: [],
+    };
+    this.peerRtc.set(peerId, entry);
+
+    if (this.rtcOutDest) {
+      const outStream = this.rtcOutDest.stream;
+      const outTrack = outStream.getAudioTracks()[0];
+      if (outTrack) {
+        try {
+          pc.addTrack(outTrack, outStream);
+        } catch {}
+      }
+    }
+
+    const roomIdSnapshot = activeRoom.id;
+    const polite = prefs.anonId < peerId;
+
+    pc.onnegotiationneeded = async () => {
+      if (!activeRoom || activeRoom.id !== roomIdSnapshot || !groupVoice.inVoice) return;
+      // Deterministic initiator avoids simultaneous initial offer storms while still supporting renegotiation
+      try {
+        entry.makingOffer = true;
+        await pc.setLocalDescription();
+        await sendEncryptedVoiceRtcSignal(peerId, {
+          sdp: pc.localDescription,
+        });
+      } catch {
+      } finally {
+        entry.makingOffer = false;
+      }
+    };
+
+    pc.onicecandidate = ({ candidate }) => {
+      if (!candidate || !activeRoom || activeRoom.id !== roomIdSnapshot) return;
+      sendEncryptedVoiceRtcSignal(peerId, { candidate });
+    };
+
+    pc.ontrack = (ev) => {
+      const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
+      // Chrome requires an HTMLAudioElement sink attached to remote WebRTC MediaStream to pump WebAudio nodes reliably
+      if (!entry.dummyAudio) {
+        const a = new Audio();
+        a.muted = true;
+        a.playsInline = true;
+        a.srcObject = remoteStream;
+        a.play().catch(() => {});
+        entry.dummyAudio = a;
+      } else {
+        entry.dummyAudio.srcObject = remoteStream;
+      }
+      if (entry.remoteSource) {
+        try {
+          entry.remoteSource.disconnect();
+        } catch {}
+      }
+      const mix = this.ensurePeerMix(peerId);
+      if (mix && this.ctx) {
+        entry.remoteSource = this.ctx.createMediaStreamSource(remoteStream);
+        entry.remoteSource.connect(mix.gainNode);
+      }
+      this.updateRtcConnectionFlag(peerId, entry);
+    };
+
+    pc.onconnectionstatechange = () => {
+      this.updateRtcConnectionFlag(peerId, entry);
+    };
+    pc.oniceconnectionstatechange = () => {
+      this.updateRtcConnectionFlag(peerId, entry);
+    };
+
+    // Impolite peer kicks off initial transceiver/offer if no track added yet
+    if (!polite && pc.getSenders().length === 0) {
+      try {
+        pc.addTransceiver("audio", { direction: "sendrecv" });
+      } catch {}
+    }
+
+    return entry;
+  }
+
+  updateRtcConnectionFlag(peerId, entry) {
+    const ice = entry.pc.iceConnectionState;
+    const conn = entry.pc.connectionState;
+    const connected =
+      Boolean(entry.remoteSource) &&
+      (conn === "connected" || ice === "connected" || ice === "completed");
+    entry.isAudioConnected = connected;
+    const p = groupVoice.participants.get(peerId);
+    if (p) {
+      p.transport = connected ? "P2P_RTC" : "ENCRYPTED_RELAY";
+    }
+  }
+
+  async handleIncomingRtcSignal(fromId, signal) {
+    if (!groupVoice.inVoice || !activeRoom?.isGroup || typeof RTCPeerConnection === "undefined") {
+      return;
+    }
+    if (activeRoom.bannedIds.has(fromId) || prefs.blockedIds.includes(fromId)) return;
+
+    let entry = this.peerRtc.get(fromId);
+    if (!entry) {
+      entry = this.createRtcPeer(fromId);
+    }
+    if (!entry) return;
+
+    const pc = entry.pc;
+    const polite = prefs.anonId < fromId;
+
+    try {
+      if (signal.sdp) {
+        const offerCollision =
+          signal.sdp.type === "offer" && (entry.makingOffer || pc.signalingState !== "stable");
+        entry.ignoreOffer = !polite && offerCollision;
+        if (entry.ignoreOffer) return;
+
+        await pc.setRemoteDescription(signal.sdp);
+        while (entry.pendingCandidates.length > 0) {
+          const cand = entry.pendingCandidates.shift();
+          try {
+            await pc.addIceCandidate(cand);
+          } catch {}
+        }
+        if (signal.sdp.type === "offer") {
+          await pc.setLocalDescription();
+          await sendEncryptedVoiceRtcSignal(fromId, {
+            sdp: pc.localDescription,
+          });
+        }
+      } else if (signal.candidate) {
+        if (entry.ignoreOffer) return;
+        if (pc.remoteDescription && pc.remoteDescription.type) {
+          await pc.addIceCandidate(signal.candidate);
+        } else {
+          entry.pendingCandidates.push(signal.candidate);
+        }
+      }
+    } catch {}
+  }
+
+  closeRtcPeer(peerId) {
+    const entry = this.peerRtc.get(peerId);
+    if (!entry) return;
+    this.peerRtc.delete(peerId);
+    if (entry.remoteSource) {
+      try {
+        entry.remoteSource.disconnect();
+      } catch {}
+    }
+    if (entry.dummyAudio) {
+      try {
+        entry.dummyAudio.pause();
+        entry.dummyAudio.srcObject = null;
+      } catch {}
+    }
+    try {
+      entry.pc.onnegotiationneeded = null;
+      entry.pc.onicecandidate = null;
+      entry.pc.ontrack = null;
+      entry.pc.close();
+    } catch {}
+  }
+
+  closeAllRtcPeers() {
+    for (const peerId of Array.from(this.peerRtc.keys())) {
+      this.closeRtcPeer(peerId);
+    }
+  }
+
+  removePeer(peerId) {
+    this.closeRtcPeer(peerId);
+    const mix = this.peerMixNodes.get(peerId);
+    if (mix) {
+      this.peerMixNodes.delete(peerId);
+      try {
+        mix.gainNode.disconnect();
+        mix.analyser.disconnect();
+      } catch {}
+    }
+  }
+
+  startMeterLoop() {
+    if (this.meterTimer) return;
+    this.meterTimer = setInterval(() => this.tickVoiceMeters(), 75);
+  }
+
+  stopMeterLoop() {
+    clearInterval(this.meterTimer);
+    this.meterTimer = null;
+  }
+
+  tickVoiceMeters() {
+    if (!activeRoom?.isGroup) return;
+    const now = Date.now();
+
+    // Update remote P2P WebRTC analyser levels & decay speaking flags
+    for (const [peerId, p] of groupVoice.participants.entries()) {
+      if (peerId === prefs.anonId) continue;
+      const rtc = this.peerRtc.get(peerId);
+      const mix = this.peerMixNodes.get(peerId);
+      if (rtc && rtc.isAudioConnected && mix && p.role === "SPEAKER" && p.micMode !== "MUTED") {
+        mix.analyser.getFloatTimeDomainData(mix.timeBuf);
+        let sq = 0;
+        for (let i = 0; i < mix.timeBuf.length; i++) {
+          sq += mix.timeBuf[i] * mix.timeBuf[i];
+        }
+        const rms = Math.sqrt(sq / mix.timeBuf.length);
+        const lvl = Math.min(1, rms * 10.5);
+        p.audioLevel = p.audioLevel * 0.35 + lvl * 0.65;
+        if (rms > 0.008) {
+          p.speakingUntilMs = now + 260;
+          if (!groupVoice.locallyMutedPeers.has(peerId)) {
+            noteVoiceSpeechForDucking();
+          }
+        }
+      } else if (now > (p.speakingUntilMs || 0)) {
+        p.audioLevel *= 0.68;
+      }
+      p.speaking = now < (p.speakingUntilMs || 0) && p.role === "SPEAKER" && p.micMode !== "MUTED";
+    }
+
+    // Update my own participant entry
+    if (groupVoice.inVoice) {
+      const meSpeaking =
+        groupVoice.myRole === "SPEAKER" &&
+        !groupVoice.mutedByHost &&
+        now < groupVoice.mySpeakingUntilMs;
+      if (!meSpeaking) {
+        groupVoice.myAudioLevel *= 0.68;
+      }
+      const meEntry = groupVoice.participants.get(prefs.anonId);
+      if (meEntry) {
+        meEntry.role = groupVoice.myRole;
+        meEntry.micMode = groupVoice.myMicMode;
+        meEntry.pitchPreset = groupVoice.myPitchPreset;
+        meEntry.mutedByHost = groupVoice.mutedByHost;
+        meEntry.speaking = meSpeaking;
+        meEntry.audioLevel = groupVoice.myAudioLevel;
+        meEntry.speakingUntilMs = groupVoice.mySpeakingUntilMs;
+        meEntry.updatedAtMs = now;
+      }
+      if (meSpeaking !== groupVoice.lastSpeakingBroadcast) {
+        groupVoice.lastSpeakingBroadcast = meSpeaking;
+        broadcastMyVoiceState();
+      }
+    }
+
+    // Evaluate smooth 650ms hold music & ambient auto-ducking
+    const shouldDuck =
+      groupVoice.inVoice &&
+      !groupVoice.isDeafened &&
+      now < groupVoice.lastVoiceDuckUntilMs;
+    if (shouldDuck !== groupVoice.isDuckingApplied) {
+      groupVoice.isDuckingApplied = shouldDuck;
+      musicController.setDucked(shouldDuck);
+      refreshAmbientDucking();
+    }
+
+    updateLiveVoiceSpeakingDom();
+  }
+
+  teardownAll() {
+    this.stopMeterLoop();
+    this.releaseMicCapture();
+    this.closeAllRtcPeers();
+    for (const peerId of Array.from(this.peerMixNodes.keys())) {
+      this.removePeer(peerId);
+    }
+  }
+}
+
+const groupVoiceEngine = new WebGroupVoiceEngine();
+
+function groupVoiceTopic(roomId) {
+  return `${TOPIC_PREFIX}/gvoice/${roomId}`;
+}
+
+function noteVoiceSpeechForDucking() {
+  if (!groupVoice.inVoice || groupVoice.isDeafened) return;
+  groupVoice.lastVoiceDuckUntilMs = Date.now() + VOICE_DUCK_HOLD_MS;
+  if (!groupVoice.isDuckingApplied) {
+    groupVoice.isDuckingApplied = true;
+    musicController.setDucked(true);
+    refreshAmbientDucking();
+  }
+}
+
+function resetGroupVoiceState(unsubscribeTopic = true) {
+  if (unsubscribeTopic && groupVoice.subscribedVoiceTopic) {
+    mqtt?.unsubscribe(groupVoice.subscribedVoiceTopic);
+  }
+  groupVoiceEngine.teardownAll();
+  musicController.setDucked(false);
+  groupVoice = {
+    inVoice: false,
+    myRole: "LISTENER",
+    myMicMode: "MUTED",
+    isPttPressed: false,
+    pttReleaseHoldUntilMs: 0,
+    myPitchPreset: groupVoice.myPitchPreset || "NATURAL",
+    cleanAudioEnabled: groupVoice.cleanAudioEnabled !== false,
+    isDeafened: false,
+    selectedSinkId: groupVoice.selectedSinkId || "",
+    mutedByHost: false,
+    myAudioLevel: 0,
+    mySpeakingUntilMs: 0,
+    lastSpeakingBroadcast: false,
+    lastVoiceDuckUntilMs: 0,
+    isDuckingApplied: false,
+    relaySeq: 0,
+    subscribedVoiceTopic: null,
+    participants: new Map(),
+    localPeerVolumes: new Map(),
+    locallyMutedPeers: new Set(),
+  };
+  renderCircleVoiceBar();
+}
+
+function activeVoiceSpeakerCount(excludeAnonId = null) {
+  let count = 0;
+  for (const [id, p] of groupVoice.participants.entries()) {
+    if (excludeAnonId && id === excludeAnonId) continue;
+    if (p.role === "SPEAKER") count += 1;
+  }
+  return count;
+}
+
+function serializeMyVoiceSummary() {
+  if (!groupVoice.inVoice) return { inVoice: false };
+  return {
+    inVoice: true,
+    role: groupVoice.myRole,
+    micMode: groupVoice.myMicMode,
+    pitchPreset: groupVoice.myPitchPreset,
+    speaking: Boolean(
+      groupVoice.myRole === "SPEAKER" &&
+        !groupVoice.mutedByHost &&
+        Date.now() < groupVoice.mySpeakingUntilMs
+    ),
+    mutedByHost: Boolean(groupVoice.mutedByHost),
+  };
+}
+
+function serializeRoomVoiceStatesForAccept() {
+  const arr = [];
+  for (const p of groupVoice.participants.values()) {
+    arr.push({
+      anonId: p.anonId,
+      alias: p.alias,
+      colorIndex: p.colorIndex,
+      role: p.role,
+      micMode: p.micMode,
+      pitchPreset: p.pitchPreset,
+      mutedByHost: Boolean(p.mutedByHost),
+    });
+  }
+  return arr;
+}
+
+async function broadcastMyVoiceState() {
+  if (!activeRoom?.isGroup) return;
+  await publishRoomEncrypted({
+    type: "VOICE_STATE",
+    senderId: prefs.anonId,
+    alias: myGroupAlias(),
+    colorIndex: myGroupColorIndex(),
+    inVoice: groupVoice.inVoice,
+    role: groupVoice.myRole,
+    micMode: groupVoice.myMicMode,
+    pitchPreset: groupVoice.myPitchPreset,
+    speaking: Boolean(
+      groupVoice.inVoice &&
+        groupVoice.myRole === "SPEAKER" &&
+        !groupVoice.mutedByHost &&
+        Date.now() < groupVoice.mySpeakingUntilMs
+    ),
+    mutedByHost: Boolean(groupVoice.mutedByHost),
+    ts: Date.now(),
+  });
+  if (activeRoom.hostId === prefs.anonId && activeRoom.isPublic) {
+    broadcastPublicGroupBeacon();
+  }
+}
+
+async function sendEncryptedVoiceRtcSignal(targetPeerId, signalObj) {
+  if (!activeRoom?.isGroup || !targetPeerId) return;
+  const envelope = await encryptRoomPacket(activeRoom.roomKey, {
+    roomId: activeRoom.id,
+    fromId: prefs.anonId,
+    signal: signalObj,
+    ts: Date.now(),
+  });
+  mqtt?.publish(
+    `${TOPIC_PREFIX}/inbox/${targetPeerId}`,
+    JSON.stringify({
+      type: "VOICE_RTC_SIGNAL",
+      roomId: activeRoom.id,
+      fromId: prefs.anonId,
+      envelope,
+    })
+  );
+}
+
+async function publishEncryptedVoiceRelayFrame(adpcmBytes) {
+  if (!activeRoom?.isGroup || !groupVoice.inVoice) return;
+  const b64 = bytesToBase64(adpcmBytes);
+  const seq = (groupVoice.relaySeq = (groupVoice.relaySeq + 1) & 0x7fffffff);
+  const envelope = await encryptRoomPacket(activeRoom.roomKey, {
+    t: "VF",
+    u: prefs.anonId,
+    q: seq,
+    r: VOICE_RELAY_SAMPLE_RATE,
+    p: groupVoice.myPitchPreset !== "NATURAL" ? 1 : 0,
+    d: b64,
+  });
+  mqtt?.publish(groupVoiceTopic(activeRoom.id), envelope);
+}
+
+async function handleIncomingGroupVoiceTopicPacket(payloadStr) {
+  if (!activeRoom?.isGroup || !groupVoice.inVoice) return;
+  const pkt = await decryptRoomPacket(activeRoom.roomKey, payloadStr);
+  if (!pkt || pkt.t !== "VF" || !pkt.u || !pkt.d || pkt.u === prefs.anonId) return;
+  try {
+    const rawBytes = base64ToBytes(String(pkt.d));
+    groupVoiceEngine.pushIncomingRelayFrame(String(pkt.u), Number(pkt.q || 0), rawBytes);
+  } catch {}
+}
+
+function applyRemoteVoiceParticipantState(senderId, vData) {
+  if (!activeRoom?.isGroup || !senderId || senderId === prefs.anonId) return;
+  if (!vData || vData.inVoice === false) {
+    if (groupVoice.participants.delete(senderId)) {
+      groupVoiceEngine.removePeer(senderId);
+      renderCircleVoiceBar();
+      renderGroupVoiceModalIfOpen();
+    }
+    return;
+  }
+
+  const now = Date.now();
+  const prev = groupVoice.participants.get(senderId);
+  const alias = sanitizeNickname(vData.alias) || resolveGroupSenderAlias(senderId);
+  const role = vData.role === "SPEAKER" ? "SPEAKER" : "LISTENER";
+  const micMode = ["MUTED", "OPEN_MIC", "PUSH_TO_TALK"].includes(vData.micMode)
+    ? vData.micMode
+    : role === "SPEAKER"
+    ? "OPEN_MIC"
+    : "MUTED";
+  const pitchPreset = ["NATURAL", "VELVET_LOW", "MIST_HIGH"].includes(vData.pitchPreset)
+    ? vData.pitchPreset
+    : "NATURAL";
+
+  const entry = {
+    anonId: senderId,
+    alias,
+    colorIndex: Number.isFinite(vData.colorIndex) ? Number(vData.colorIndex) : colorIndexForAnonId(senderId),
+    role,
+    micMode,
+    pitchPreset,
+    speaking: Boolean(vData.speaking && role === "SPEAKER" && micMode !== "MUTED"),
+    audioLevel: prev ? prev.audioLevel : vData.speaking ? 0.45 : 0,
+    speakingUntilMs: vData.speaking ? Math.max(prev?.speakingUntilMs || 0, now + 450) : (prev?.speakingUntilMs || 0),
+    mutedByHost: Boolean(vData.mutedByHost),
+    transport: prev?.transport || "ENCRYPTED_RELAY",
+    updatedAtMs: now,
+  };
+  groupVoice.participants.set(senderId, entry);
+  if (entry.speaking && groupVoice.inVoice && !groupVoice.locallyMutedPeers.has(senderId)) {
+    noteVoiceSpeechForDucking();
+  }
+  if (groupVoice.inVoice) {
+    groupVoiceEngine.syncRtcMesh();
+  }
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+}
+
+async function joinGroupVoiceLounge() {
+  if (!activeRoom?.isGroup) return;
+  if (groupVoice.inVoice) {
+    openGroupVoiceModal();
+    return;
+  }
+  ambientAudio.unlock();
+  notifSounds.unlock();
+  groupVoiceEngine.ensureContext();
+  if (groupVoice.selectedSinkId) {
+    groupVoiceEngine.applyOutputSink(groupVoice.selectedSinkId);
+  }
+
+  const vTopic = groupVoiceTopic(activeRoom.id);
+  mqtt?.subscribe(vTopic);
+  groupVoice.subscribedVoiceTopic = vTopic;
+  groupVoice.inVoice = true;
+  groupVoice.myRole = "LISTENER";
+  groupVoice.myMicMode = "MUTED";
+  groupVoice.isPttPressed = false;
+  groupVoice.mutedByHost = false;
+
+  groupVoice.participants.set(prefs.anonId, {
+    anonId: prefs.anonId,
+    alias: myGroupAlias(),
+    colorIndex: myGroupColorIndex(),
+    role: "LISTENER",
+    micMode: "MUTED",
+    pitchPreset: groupVoice.myPitchPreset,
+    speaking: false,
+    audioLevel: 0,
+    speakingUntilMs: 0,
+    mutedByHost: false,
+    transport: "LOCAL",
+    updatedAtMs: Date.now(),
+  });
+
+  groupVoiceEngine.setDeafened(groupVoice.isDeafened);
+  groupVoiceEngine.startMeterLoop();
+  groupVoiceEngine.syncRtcMesh();
+  await broadcastMyVoiceState();
+  await refreshVoiceOutputSinkOptions();
+
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  showToast("Joined voice lounge (muted) — tap Mic or hold PTT to talk");
+}
+
+async function leaveGroupVoiceLounge(silent = false) {
+  if (!groupVoice.inVoice) return;
+  if (groupVoice.subscribedVoiceTopic) {
+    mqtt?.unsubscribe(groupVoice.subscribedVoiceTopic);
+    groupVoice.subscribedVoiceTopic = null;
+  }
+  groupVoice.inVoice = false;
+  groupVoice.myRole = "LISTENER";
+  groupVoice.myMicMode = "MUTED";
+  groupVoice.isPttPressed = false;
+  groupVoice.pttReleaseHoldUntilMs = 0;
+  groupVoice.myAudioLevel = 0;
+  groupVoice.mySpeakingUntilMs = 0;
+  groupVoice.participants.delete(prefs.anonId);
+  groupVoiceEngine.teardownAll();
+  musicController.setDucked(false);
+  groupVoice.isDuckingApplied = false;
+  refreshAmbientDucking();
+
+  if (activeRoom?.isGroup) {
+    await broadcastMyVoiceState();
+  }
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  if (!silent) {
+    showToast("Left voice lounge");
+  }
+}
+
+async function setGroupVoiceMicMode(targetMode) {
+  if (!activeRoom?.isGroup) return;
+  if (!groupVoice.inVoice) {
+    await joinGroupVoiceLounge();
+  }
+
+  if (targetMode === "MUTED") {
+    groupVoice.myMicMode = "MUTED";
+    groupVoice.myRole = "LISTENER";
+    groupVoice.isPttPressed = false;
+    groupVoice.pttReleaseHoldUntilMs = 0;
+    groupVoiceEngine.releaseMicCapture();
+    syncMyParticipantRecord();
+    await broadcastMyVoiceState();
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+    return;
+  }
+
+  // Claiming a SPEAKER slot (max 6 simultaneous live speakers)
+  const otherSpeakers = activeVoiceSpeakerCount(prefs.anonId);
+  if (otherSpeakers >= MAX_GROUP_VOICE_SPEAKERS) {
+    showToast("All 6 live speaker slots are currently active — listening in");
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+    return;
+  }
+
+  try {
+    await groupVoiceEngine.ensureMicCapture(groupVoice.cleanAudioEnabled);
+  } catch (err) {
+    groupVoice.myMicMode = "MUTED";
+    groupVoice.myRole = "LISTENER";
+    syncMyParticipantRecord();
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+    showToast("Microphone permission blocked — staying in listen-only mode");
+    return;
+  }
+
+  groupVoice.mutedByHost = false;
+  groupVoice.myRole = "SPEAKER";
+  groupVoice.myMicMode = targetMode === "PUSH_TO_TALK" ? "PUSH_TO_TALK" : "OPEN_MIC";
+  groupVoice.isPttPressed = false;
+  syncMyParticipantRecord();
+  groupVoiceEngine.syncRtcMesh();
+  await broadcastMyVoiceState();
+  await refreshVoiceOutputSinkOptions();
+
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  if (groupVoice.myMicMode === "OPEN_MIC") {
+    showToast("Open Mic active");
+  } else {
+    showToast("Push-to-Talk ready — hold button or Space to speak");
+  }
+}
+
+async function beginVoicePushToTalk() {
+  if (!activeRoom?.isGroup) return;
+  if (!groupVoice.inVoice) {
+    await joinGroupVoiceLounge();
+  }
+  if (groupVoice.myRole !== "SPEAKER" || groupVoice.myMicMode === "MUTED") {
+    const otherSpeakers = activeVoiceSpeakerCount(prefs.anonId);
+    if (otherSpeakers >= MAX_GROUP_VOICE_SPEAKERS) {
+      showToast("6/6 speaker slots full right now");
+      return;
+    }
+    try {
+      await groupVoiceEngine.ensureMicCapture(groupVoice.cleanAudioEnabled);
+    } catch {
+      showToast("Allow microphone access to use Push-to-Talk");
+      return;
+    }
+    groupVoice.mutedByHost = false;
+    groupVoice.myRole = "SPEAKER";
+    groupVoice.myMicMode = "PUSH_TO_TALK";
+    syncMyParticipantRecord();
+    groupVoiceEngine.syncRtcMesh();
+  } else if (groupVoice.myMicMode === "OPEN_MIC") {
+    // Pressing Hold switches smoothly to PTT latch while held
+    groupVoice.myMicMode = "PUSH_TO_TALK";
+    syncMyParticipantRecord();
+  }
+
+  if (!groupVoice.isPttPressed) {
+    groupVoice.isPttPressed = true;
+    groupVoice.pttReleaseHoldUntilMs = 0;
+    notifSounds.playPttChirp(true);
+    broadcastMyVoiceState();
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+  }
+}
+
+function endVoicePushToTalk() {
+  if (!groupVoice.isPttPressed) return;
+  groupVoice.isPttPressed = false;
+  // 120ms tail hold prevents clipping final syllable
+  groupVoice.pttReleaseHoldUntilMs = Date.now() + 120;
+  notifSounds.playPttChirp(false);
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+}
+
+function setGroupVoicePitchPreset(preset) {
+  if (!["NATURAL", "VELVET_LOW", "MIST_HIGH"].includes(preset)) return;
+  groupVoice.myPitchPreset = preset;
+  syncMyParticipantRecord();
+  if (groupVoice.inVoice) {
+    broadcastMyVoiceState();
+  }
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  const labels = {
+    NATURAL: "Voice disguise off (Natural)",
+    VELVET_LOW: "Voice disguise: Velvet Low",
+    MIST_HIGH: "Voice disguise: Mist High",
+  };
+  showToast(labels[preset]);
+}
+
+async function toggleGroupVoiceCleanAudio() {
+  groupVoice.cleanAudioEnabled = !groupVoice.cleanAudioEnabled;
+  if (groupVoice.inVoice && groupVoice.myRole === "SPEAKER" && groupVoiceEngine.micStream) {
+    try {
+      await groupVoiceEngine.ensureMicCapture(groupVoice.cleanAudioEnabled);
+    } catch {}
+  }
+  renderGroupVoiceModalIfOpen();
+  showToast(
+    groupVoice.cleanAudioEnabled
+      ? "Clean Mic ON (echo cancellation & noise suppression)"
+      : "Clean Mic OFF (raw studio capture)"
+  );
+}
+
+function toggleGroupVoiceDeafen() {
+  groupVoice.isDeafened = !groupVoice.isDeafened;
+  groupVoiceEngine.setDeafened(groupVoice.isDeafened);
+  groupVoiceEngine.refreshAllPeerGains();
+  if (groupVoice.isDeafened) {
+    musicController.setDucked(false);
+    groupVoice.isDuckingApplied = false;
+    refreshAmbientDucking();
+  }
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  showToast(groupVoice.isDeafened ? "Voice output muted (Deafened)" : "Voice speaker output active");
+}
+
+function toggleLocalVoiceMuteForPeer(peerId) {
+  if (!peerId || peerId === prefs.anonId) return;
+  const alias = resolveGroupSenderAlias(peerId);
+  if (groupVoice.locallyMutedPeers.has(peerId)) {
+    groupVoice.locallyMutedPeers.delete(peerId);
+    showToast(`Unmuted ${alias}'s voice`);
+  } else {
+    groupVoice.locallyMutedPeers.add(peerId);
+    showToast(`Muted ${alias}'s voice on your device`);
+  }
+  groupVoiceEngine.refreshPeerGain(peerId);
+  renderGroupVoiceModalIfOpen();
+}
+
+function setLocalVoiceVolumeForPeer(peerId, pctVal) {
+  if (!peerId || peerId === prefs.anonId) return;
+  const clamped = Math.max(0, Math.min(1.5, Number(pctVal || 100) / 100));
+  groupVoice.localPeerVolumes.set(peerId, clamped);
+  if (clamped > 0 && groupVoice.locallyMutedPeers.has(peerId)) {
+    groupVoice.locallyMutedPeers.delete(peerId);
+  }
+  groupVoiceEngine.refreshPeerGain(peerId);
+}
+
+async function hostModerateVoiceSpeaker(targetId, action) {
+  if (!activeRoom?.isGroup || activeRoom.hostId !== prefs.anonId) return;
+  if (!targetId || targetId === prefs.anonId) return;
+  const targetAlias = resolveGroupSenderAlias(targetId);
+  await publishRoomEncrypted({
+    type: "VOICE_MOD",
+    senderId: prefs.anonId,
+    senderAlias: myGroupAlias(),
+    targetId,
+    targetAlias,
+    action, // "MUTE_MIC" | "DEMOTE_LISTENER"
+    ts: Date.now(),
+  });
+  const p = groupVoice.participants.get(targetId);
+  if (p) {
+    if (action === "DEMOTE_LISTENER") {
+      p.role = "LISTENER";
+      p.micMode = "MUTED";
+      p.speaking = false;
+    } else {
+      p.micMode = "MUTED";
+      p.mutedByHost = true;
+      p.speaking = false;
+    }
+  }
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
+  showToast(
+    action === "DEMOTE_LISTENER"
+      ? `Moved ${targetAlias} to listener`
+      : `Muted ${targetAlias}'s microphone`
+  );
+}
+
+function handleIncomingVoiceMod(senderId, pkt) {
+  if (!activeRoom?.isGroup || senderId !== activeRoom.hostId) return;
+  const targetId = String(pkt.targetId || "");
+  const action = String(pkt.action || "MUTE_MIC");
+  if (targetId === prefs.anonId && groupVoice.inVoice) {
+    groupVoice.isPttPressed = false;
+    groupVoice.pttReleaseHoldUntilMs = 0;
+    groupVoice.myMicMode = "MUTED";
+    groupVoice.myRole = "LISTENER";
+    groupVoice.mutedByHost = action === "MUTE_MIC";
+    groupVoiceEngine.releaseMicCapture();
+    syncMyParticipantRecord();
+    broadcastMyVoiceState();
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+    showToast(
+      action === "DEMOTE_LISTENER"
+        ? "Host moved you to listen-only"
+        : "Host muted your microphone"
+    );
+    return;
+  }
+  const p = groupVoice.participants.get(targetId);
+  if (p) {
+    p.role = "LISTENER";
+    p.micMode = "MUTED";
+    p.speaking = false;
+    if (action === "MUTE_MIC") p.mutedByHost = true;
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
+  }
+}
+
+function syncMyParticipantRecord() {
+  if (!groupVoice.inVoice) {
+    groupVoice.participants.delete(prefs.anonId);
+    return;
+  }
+  groupVoice.participants.set(prefs.anonId, {
+    anonId: prefs.anonId,
+    alias: myGroupAlias(),
+    colorIndex: myGroupColorIndex(),
+    role: groupVoice.myRole,
+    micMode: groupVoice.myMicMode,
+    pitchPreset: groupVoice.myPitchPreset,
+    speaking: Boolean(
+      groupVoice.myRole === "SPEAKER" &&
+        !groupVoice.mutedByHost &&
+        Date.now() < groupVoice.mySpeakingUntilMs
+    ),
+    audioLevel: groupVoice.myAudioLevel,
+    speakingUntilMs: groupVoice.mySpeakingUntilMs,
+    mutedByHost: groupVoice.mutedByHost,
+    transport: "LOCAL",
+    updatedAtMs: Date.now(),
+  });
+}
+
+async function refreshVoiceOutputSinkOptions() {
+  const select = document.getElementById("gvOutputSinkSelect");
+  if (!select || !navigator.mediaDevices?.enumerateDevices) return;
+  const ctx = groupVoiceEngine.ctx;
+  if (!ctx || typeof ctx.setSinkId !== "function") {
+    select.classList.add("hidden");
+    return;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const outputs = devices.filter((d) => d.kind === "audiooutput");
+    if (outputs.length <= 1) {
+      select.classList.add("hidden");
+      return;
+    }
+    select.replaceChildren();
+    outputs.forEach((dev, idx) => {
+      const opt = document.createElement("option");
+      opt.value = dev.deviceId;
+      opt.textContent = dev.label || `Speaker / Output ${idx + 1}`;
+      opt.selected = dev.deviceId === groupVoice.selectedSinkId;
+      select.appendChild(opt);
+    });
+    select.classList.remove("hidden");
+  } catch {
+    select.classList.add("hidden");
+  }
+}
+
+function openGroupVoiceModal() {
+  if (!activeRoom?.isGroup) return;
+  refreshVoiceOutputSinkOptions();
+  renderGroupVoiceModal();
+  document.getElementById("groupVoiceModal")?.classList.remove("hidden");
+}
+
+function renderGroupVoiceModalIfOpen() {
+  const modal = document.getElementById("groupVoiceModal");
+  if (modal && !modal.classList.contains("hidden")) {
+    renderGroupVoiceModal();
+  }
+}
+
+function renderCircleVoiceBar() {
+  const bar = document.getElementById("circleVoiceBar");
+  if (!bar) return;
+  if (!activeRoom?.isGroup) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+
+  const idleRow = document.getElementById("cvIdleRow");
+  const activeRow = document.getElementById("cvActiveRow");
+  const participants = Array.from(groupVoice.participants.values());
+  const speakers = participants.filter((p) => p.role === "SPEAKER");
+  const totalInVoice = participants.length;
+
+  if (!groupVoice.inVoice) {
+    idleRow?.classList.remove("hidden");
+    activeRow?.classList.add("hidden");
+
+    const headline = document.getElementById("cvIdleHeadline");
+    const countTag = document.getElementById("cvIdleCountTag");
+    const subline = document.getElementById("cvIdleSubline");
+    const waveBadge = bar.querySelector(".cv-wave-badge");
+
+    if (totalInVoice === 0) {
+      if (headline) headline.textContent = "Voice circle";
+      if (countTag) {
+        countTag.textContent = "OPT-IN";
+        countTag.classList.remove("live");
+      }
+      if (subline) subline.textContent = "Join muted to listen · Open Mic or Hold to Talk";
+      waveBadge?.classList.remove("live-pulse");
+    } else {
+      const liveNames = speakers.slice(0, 2).map((s) => s.alias);
+      if (headline) {
+        headline.textContent =
+          liveNames.length > 0 ? `${liveNames.join(", ")} on stage` : "Voice lounge active";
+      }
+      if (countTag) {
+        countTag.textContent = `${totalInVoice} IN VOICE`;
+        countTag.classList.add("live");
+      }
+      if (subline) {
+        subline.textContent = `${speakers.length}/${MAX_GROUP_VOICE_SPEAKERS} speakers · Tap Join Voice to listen in`;
+      }
+      waveBadge?.classList.add("live-pulse");
+    }
+    return;
+  }
+
+  idleRow?.classList.add("hidden");
+  activeRow?.classList.remove("hidden");
+
+  const cluster = document.getElementById("cvAvatarCluster");
+  if (cluster) {
+    cluster.replaceChildren();
+    const ordered = [...speakers, ...participants.filter((p) => p.role !== "SPEAKER")].slice(0, 4);
+    for (const p of ordered) {
+      const av = document.createElement("span");
+      const hue = Number.isFinite(p.colorIndex) ? p.colorIndex % 8 : colorIndexForAnonId(p.anonId);
+      av.className = `cv-mini-avatar member-hue-${hue}${p.speaking ? " is-speaking" : ""}`;
+      av.dataset.voiceAvatarId = p.anonId;
+      av.style.setProperty("--rms-px", `${Math.round((p.audioLevel || 0) * 6)}px`);
+      av.textContent = String(p.alias || "S").trim().charAt(0).toUpperCase();
+      cluster.appendChild(av);
+    }
+  }
+
+  const activeHeadline = document.getElementById("cvActiveHeadline");
+  const activeSubline = document.getElementById("cvActiveSubline");
+  const capTag = document.getElementById("cvSpeakerCapTag");
+  const disguiseTag = document.getElementById("cvDisguiseTag");
+
+  if (capTag) capTag.textContent = `${speakers.length}/${MAX_GROUP_VOICE_SPEAKERS}`;
+  if (disguiseTag) {
+    disguiseTag.classList.toggle("hidden", groupVoice.myPitchPreset === "NATURAL");
+    disguiseTag.textContent =
+      groupVoice.myPitchPreset === "VELVET_LOW" ? "LOW PITCH" : "HIGH PITCH";
+  }
+
+  if (activeHeadline) {
+    if (groupVoice.isDeafened) {
+      activeHeadline.textContent = "Deafened";
+    } else if (groupVoice.myRole === "SPEAKER" && groupVoice.myMicMode === "OPEN_MIC") {
+      activeHeadline.textContent = "Open Mic live";
+    } else if (groupVoice.myRole === "SPEAKER" && groupVoice.myMicMode === "PUSH_TO_TALK") {
+      activeHeadline.textContent = groupVoice.isPttPressed ? "Transmitting…" : "Push-to-Talk ready";
+    } else {
+      activeHeadline.textContent = "Listening in";
+    }
+  }
+
+  if (activeSubline) {
+    const activeTalkers = speakers.filter((s) => s.speaking).map((s) => (s.anonId === prefs.anonId ? "You" : s.alias));
+    if (activeTalkers.length > 0) {
+      activeSubline.textContent = `Speaking: ${activeTalkers.slice(0, 2).join(", ")}${
+        activeTalkers.length > 2 ? ` +${activeTalkers.length - 2}` : ""
+      }`;
+    } else {
+      activeSubline.textContent = `${totalInVoice} in voice · Tap for stage, disguise & mixer`;
+    }
+  }
+
+  const micBtn = document.getElementById("cvMicToggleBtn");
+  const micOnIcon = document.getElementById("cvIconMicOn");
+  const micOffIcon = document.getElementById("cvIconMicOff");
+  const isOpenMic = groupVoice.myRole === "SPEAKER" && groupVoice.myMicMode === "OPEN_MIC";
+  micBtn?.classList.toggle("mic-live", isOpenMic);
+  micBtn?.classList.toggle("mic-muted", !isOpenMic);
+  micOnIcon?.classList.toggle("hidden", !isOpenMic);
+  micOffIcon?.classList.toggle("hidden", isOpenMic);
+
+  const pttBtn = document.getElementById("cvPttHoldBtn");
+  const pttLbl = document.getElementById("cvPttBtnLabel");
+  pttBtn?.classList.toggle("ptt-active", groupVoice.isPttPressed);
+  if (pttLbl) pttLbl.textContent = groupVoice.isPttPressed ? "Live" : "Hold";
+
+  const deafBtn = document.getElementById("cvDeafenBtn");
+  deafBtn?.classList.toggle("deafened", groupVoice.isDeafened);
+  document.getElementById("cvIconSpkOn")?.classList.toggle("hidden", groupVoice.isDeafened);
+  document.getElementById("cvIconSpkOff")?.classList.toggle("hidden", !groupVoice.isDeafened);
+}
+
+function updateLiveVoiceSpeakingDom() {
+  if (!activeRoom?.isGroup) return;
+  for (const [anonId, p] of groupVoice.participants.entries()) {
+    const px = `${Math.max(1, Math.round((p.audioLevel || 0) * 7))}px`;
+    document.querySelectorAll(`[data-voice-avatar-id="${anonId}"]`).forEach((el) => {
+      el.classList.toggle("is-speaking", Boolean(p.speaking));
+      el.style.setProperty("--rms-px", px);
+    });
+    document.querySelectorAll(`[data-voice-card-id="${anonId}"]`).forEach((el) => {
+      el.classList.toggle("is-speaking", Boolean(p.speaking));
+    });
+  }
+
+  const duckBadge = document.getElementById("gvDuckStatusBadge");
+  if (duckBadge) {
+    duckBadge.classList.toggle(
+      "hidden",
+      !(groupVoice.isDuckingApplied && (isSharedMusicAudible() || activeAmbientSound !== "NONE"))
+    );
+  }
+
+  if (groupVoice.inVoice) {
+    const activeSubline = document.getElementById("cvActiveSubline");
+    if (activeSubline) {
+      const speakers = Array.from(groupVoice.participants.values()).filter((p) => p.role === "SPEAKER");
+      const activeTalkers = speakers
+        .filter((s) => s.speaking)
+        .map((s) => (s.anonId === prefs.anonId ? "You" : s.alias));
+      if (activeTalkers.length > 0) {
+        activeSubline.textContent = `Speaking: ${activeTalkers.slice(0, 2).join(", ")}${
+          activeTalkers.length > 2 ? ` +${activeTalkers.length - 2}` : ""
+        }`;
+      } else {
+        activeSubline.textContent = `${groupVoice.participants.size} in voice · Tap for stage, disguise & mixer`;
+      }
+    }
+  }
+}
+
+function renderGroupVoiceModal() {
+  if (!activeRoom?.isGroup) return;
+  const participants = Array.from(groupVoice.participants.values());
+  const speakers = participants.filter((p) => p.role === "SPEAKER");
+  const listeners = participants.filter((p) => p.role !== "SPEAKER");
+  const amIHost = activeRoom.hostId === prefs.anonId;
+
+  const spkCountEl = document.getElementById("gvSpeakerCountText");
+  if (spkCountEl) spkCountEl.textContent = `${speakers.length}/${MAX_GROUP_VOICE_SPEAKERS}`;
+
+  const grid = document.getElementById("gvSpeakersGrid");
+  if (grid) {
+    grid.replaceChildren();
+    if (speakers.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "gv-empty-stage";
+      const st = document.createElement("strong");
+      st.textContent = "Stage is quiet";
+      const sm = document.createElement("small");
+      sm.className = "muted";
+      sm.textContent = groupVoice.inVoice
+        ? "Switch to Open Mic or hold Push-to-Talk below to speak."
+        : "Join the voice lounge to listen or claim one of the 6 speaker slots.";
+      empty.append(st, sm);
+      grid.appendChild(empty);
+    } else {
+      for (const spk of speakers) {
+        const isMe = spk.anonId === prefs.anonId;
+        const isHost = spk.anonId === activeRoom.hostId;
+        const hue = Number.isFinite(spk.colorIndex) ? spk.colorIndex % 8 : colorIndexForAnonId(spk.anonId);
+
+        const card = document.createElement("div");
+        card.className = `gv-speaker-card${spk.speaking ? " is-speaking" : ""}`;
+        card.dataset.voiceCardId = spk.anonId;
+
+        const top = document.createElement("div");
+        top.className = "gv-speaker-top";
+
+        const orb = document.createElement("div");
+        orb.className = `gv-avatar-orb member-hue-${hue}${spk.speaking ? " is-speaking" : ""}`;
+        orb.dataset.voiceAvatarId = spk.anonId;
+        orb.style.setProperty("--rms-px", `${Math.round((spk.audioLevel || 0) * 7)}px`);
+        orb.textContent = String(spk.alias || "S").trim().charAt(0).toUpperCase();
+
+        const info = document.createElement("div");
+        info.className = "gv-speaker-info";
+
+        const nameEl = document.createElement("div");
+        nameEl.className = `gv-speaker-name member-hue-${hue}`;
+        nameEl.textContent = isMe ? `${spk.alias} (You)` : spk.alias;
+
+        const badges = document.createElement("div");
+        badges.className = "gv-speaker-badges";
+        if (isHost) {
+          const b = document.createElement("span");
+          b.className = "msg-host-tag";
+          b.textContent = "HOST";
+          badges.appendChild(b);
+        }
+        if (spk.pitchPreset && spk.pitchPreset !== "NATURAL") {
+          const b = document.createElement("span");
+          b.className = "cv-mono-pill disguise";
+          b.textContent = spk.pitchPreset === "VELVET_LOW" ? "VELVET" : "MIST";
+          badges.appendChild(b);
+        }
+        const modeTag = document.createElement("span");
+        modeTag.className = "cv-mono-pill";
+        modeTag.textContent = spk.micMode === "PUSH_TO_TALK" ? "PTT" : "OPEN MIC";
+        badges.appendChild(modeTag);
+
+        if (!isMe && groupVoice.inVoice) {
+          const trTag = document.createElement("span");
+          trTag.className = "cv-mono-pill";
+          trTag.textContent = spk.transport === "P2P_RTC" ? "P2P" : "E2EE";
+          badges.appendChild(trTag);
+        }
+
+        info.append(nameEl, badges);
+        top.append(orb, info);
+        card.appendChild(top);
+
+        if (!isMe) {
+          const volRow = document.createElement("div");
+          volRow.className = "gv-vol-row";
+
+          const peerMuted =
+            groupVoice.locallyMutedPeers.has(spk.anonId) ||
+            activeRoom.mutedPeerIds.has(spk.anonId);
+          const curVol = groupVoice.localPeerVolumes.has(spk.anonId)
+            ? groupVoice.localPeerVolumes.get(spk.anonId)
+            : 1.0;
+          const pct = peerMuted ? 0 : Math.round(curVol * 100);
+
+          const muteBtn = document.createElement("button");
+          muteBtn.type = "button";
+          muteBtn.className = `gv-peer-mute-btn${peerMuted ? " is-muted" : ""}`;
+          muteBtn.textContent = peerMuted ? "Muted" : "Mute";
+          muteBtn.onclick = () => toggleLocalVoiceMuteForPeer(spk.anonId);
+
+          const slider = document.createElement("input");
+          slider.type = "range";
+          slider.min = "0";
+          slider.max = "150";
+          slider.step = "5";
+          slider.value = String(pct);
+          slider.className = "gv-vol-slider";
+          slider.setAttribute("aria-label", `Volume for ${spk.alias}`);
+
+          const pctSpan = document.createElement("span");
+          pctSpan.className = "gv-vol-pct";
+          pctSpan.textContent = `${pct}%`;
+
+          slider.oninput = (e) => {
+            const v = Number(e.target.value || 100);
+            pctSpan.textContent = `${v}%`;
+            setLocalVoiceVolumeForPeer(spk.anonId, v);
+          };
+
+          volRow.append(muteBtn, slider, pctSpan);
+          card.appendChild(volRow);
+
+          if (amIHost) {
+            const hostRow = document.createElement("div");
+            hostRow.className = "gv-host-actions";
+
+            const hMute = document.createElement("button");
+            hMute.type = "button";
+            hMute.className = "gv-host-btn warn";
+            hMute.textContent = "Mute mic";
+            hMute.onclick = () => hostModerateVoiceSpeaker(spk.anonId, "MUTE_MIC");
+
+            const hDemote = document.createElement("button");
+            hDemote.type = "button";
+            hDemote.className = "gv-host-btn";
+            hDemote.textContent = "To listener";
+            hDemote.onclick = () => hostModerateVoiceSpeaker(spk.anonId, "DEMOTE_LISTENER");
+
+            hostRow.append(hMute, hDemote);
+            card.appendChild(hostRow);
+          }
+        }
+
+        grid.appendChild(card);
+      }
+    }
+  }
+
+  const listenersWrap = document.getElementById("gvListenersWrap");
+  const listenersList = document.getElementById("gvListenersList");
+  const listenerCountEl = document.getElementById("gvListenerCountText");
+  if (listenersWrap && listenersList) {
+    if (listeners.length === 0) {
+      listenersWrap.classList.add("hidden");
+    } else {
+      listenersWrap.classList.remove("hidden");
+      if (listenerCountEl) listenerCountEl.textContent = String(listeners.length);
+      listenersList.replaceChildren();
+      for (const l of listeners) {
+        const hue = Number.isFinite(l.colorIndex) ? l.colorIndex % 8 : colorIndexForAnonId(l.anonId);
+        const chip = document.createElement("span");
+        chip.className = "gv-listener-chip";
+        const dot = document.createElement("span");
+        dot.className = `member-color-dot member-dot-${hue}`;
+        const txt = document.createElement("span");
+        txt.textContent = l.anonId === prefs.anonId ? `${l.alias} (You)` : l.alias;
+        chip.append(dot, txt);
+        listenersList.appendChild(chip);
+      }
+    }
+  }
+
+  document.querySelectorAll("#gvMicModeSegment .seg-btn").forEach((btn) => {
+    const mode = btn.dataset.vmode;
+    const activeMode = !groupVoice.inVoice
+      ? "MUTED"
+      : groupVoice.myRole === "SPEAKER"
+      ? groupVoice.myMicMode
+      : "MUTED";
+    btn.classList.toggle("selected", mode === activeMode);
+  });
+
+  const modalPttRow = document.getElementById("gvModalPttRow");
+  const modalPttBtn = document.getElementById("gvModalPttBtn");
+  const modalPttLbl = document.getElementById("gvModalPttLabel");
+  const showModalPtt = groupVoice.inVoice && groupVoice.myMicMode === "PUSH_TO_TALK";
+  modalPttRow?.classList.toggle("hidden", !showModalPtt);
+  modalPttBtn?.classList.toggle("ptt-active", groupVoice.isPttPressed);
+  if (modalPttLbl) {
+    modalPttLbl.textContent = groupVoice.isPttPressed ? "Transmitting live…" : "Hold to Talk";
+  }
+
+  document.querySelectorAll("#gvPitchSegment .seg-btn").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.vpitch === groupVoice.myPitchPreset);
+  });
+
+  const cleanBtn = document.getElementById("gvCleanAudioBtn");
+  if (cleanBtn) cleanBtn.textContent = groupVoice.cleanAudioEnabled ? "On" : "Off";
+
+  const deafBtn = document.getElementById("gvModalDeafenBtn");
+  const outDesc = document.getElementById("gvOutputDesc");
+  if (deafBtn) deafBtn.textContent = groupVoice.isDeafened ? "Deafened" : "Speaker On";
+  if (outDesc) {
+    outDesc.textContent = groupVoice.isDeafened
+      ? "Incoming voice muted on your device"
+      : "Speaker / headphones active · Music auto-ducks on speech";
+  }
+
+  const primaryBtn = document.getElementById("gvPrimaryActionBtn");
+  if (primaryBtn) {
+    if (groupVoice.inVoice) {
+      primaryBtn.textContent = "Leave voice lounge";
+      primaryBtn.className = "danger-outline-btn full-w";
+    } else {
+      primaryBtn.textContent = "Join voice lounge (muted)";
+      primaryBtn.className = "primary-cta full-w center-cta";
+    }
+  }
+}
 
 function isWindowActivelyFocused() {
   if (document.visibilityState !== "visible") return false;
@@ -2574,6 +4488,7 @@ function resetRitualsMemory() {
   groupMusicListeners.clear();
   hideMentionSuggestions();
   renderReplyComposerBar();
+  resetGroupVoiceState(true);
   resetSharedMusicState();
   ambientAudio.update("NONE", false, false);
   closeAllRitualSheets();
@@ -2591,6 +4506,7 @@ function closeAllRitualSheets() {
   document.getElementById("musicDeckModal")?.classList.add("hidden");
   document.getElementById("createGroupModal")?.classList.add("hidden");
   document.getElementById("groupMembersModal")?.classList.add("hidden");
+  document.getElementById("groupVoiceModal")?.classList.add("hidden");
 }
 
 function randomReturnCode() {
@@ -2915,6 +4831,8 @@ async function handleRelayPacket(topic, payloadStr) {
     handleReconnectSeek(payloadStr);
   } else if (topic === inboxTopic()) {
     handleInbox(payloadStr);
+  } else if (activeRoom?.isGroup && topic === groupVoiceTopic(activeRoom.id)) {
+    handleIncomingGroupVoiceTopicPacket(payloadStr);
   } else if (activeRoom && topic === activeRoomTopic(activeRoom)) {
     const pkt = await decryptRoomPacket(activeRoom.roomKey, payloadStr);
     if (pkt) handleDecryptedRoomPacket(pkt);
@@ -3077,6 +4995,7 @@ function handleGroupDirectoryPacket(payloadStr) {
   const roomId = String(data.roomId);
   const maxMembers = Math.max(3, Math.min(12, Number(data.maxMembers || 8)));
   const memberCount = Math.max(1, Math.min(maxMembers, Number(data.memberCount || 1)));
+  const voiceCount = Math.max(0, Math.min(maxMembers, Number(data.voiceCount || 0)));
   publicGroupsDirectory.set(roomId, {
     roomId,
     groupCode: normalizeCode(data.groupCode),
@@ -3088,6 +5007,7 @@ function handleGroupDirectoryPacket(payloadStr) {
     hostAlias: sanitizeNickname(data.hostAlias) || autoAliasForAnonId(data.hostId),
     maxMembers,
     memberCount,
+    voiceCount,
     activeMusicTitle: String(data.activeMusicTitle || "").slice(0, 90),
     activeGame: String(data.activeGame || "NONE"),
     lastSeenMs: Date.now(),
@@ -3204,6 +5124,7 @@ function handleGroupJoinRequestAsHost(req) {
     activeGame: activeRoom.activeGame || "NONE",
     gamePromptIndex: Number(activeRoom.gamePromptIndex || 0),
     activeAmbientSound,
+    voiceStates: serializeRoomVoiceStatesForAccept(),
     sharedMusic: sharedMusic.activeTrack
       ? {
           track: sharedMusic.activeTrack,
@@ -3307,6 +5228,7 @@ function buildNewGroupRoomObject({
     voteKicks: new Map(),
     initialAmbientSound,
     initialSharedMusic,
+    initialVoiceStates: [],
     createdAt: now,
   };
 }
@@ -3571,6 +5493,7 @@ function broadcastPublicGroupBeacon() {
     hostAlias: myGroupAlias(),
     maxMembers: activeRoom.maxMembers,
     memberCount: activeRoom.members.size,
+    voiceCount: groupVoice.participants.size,
     activeMusicTitle: sharedMusic.activeTrack ? sharedMusic.activeTrack.title : "",
     activeGame: activeRoom.activeGame || "NONE",
     ts: Date.now(),
@@ -3593,6 +5516,7 @@ function startGroupHeartbeatAndFailoverLoop() {
       me.lastHeartbeatMs = Date.now();
       me.isHost = activeRoom.hostId === prefs.anonId;
     }
+    syncMyParticipantRecord();
     await publishRoomEncrypted({
       type: "GROUP_HEARTBEAT",
       senderId: prefs.anonId,
@@ -3601,8 +5525,10 @@ function startGroupHeartbeatAndFailoverLoop() {
       joinedAtMs: me ? me.joinedAtMs : activeRoom.createdAt,
       isHost: activeRoom.hostId === prefs.anonId,
       listeningMusic: Boolean(sharedMusic.activeTrack && sharedMusic.hasJoinedListening),
+      voice: serializeMyVoiceSummary(),
       ts: Date.now(),
     });
+    checkGroupRosterAndHostFailover();
     if (activeRoom?.isGroup && activeRoom.hostId === prefs.anonId) {
       syncHostCodeSubscription();
       if (activeRoom.isPublic) {
@@ -3626,6 +5552,9 @@ function checkGroupRosterAndHostFailover() {
       activeRoom.members.delete(peerId);
       groupTypingPeers.delete(peerId);
       groupMusicListeners.delete(peerId);
+      if (groupVoice.participants.delete(peerId)) {
+        groupVoiceEngine.removePeer(peerId);
+      }
       rosterChanged = true;
       appendSystemGroupNote(`${member.alias} drifted away`);
     }
@@ -3663,6 +5592,8 @@ function checkGroupRosterAndHostFailover() {
   if (rosterChanged) {
     updateChatHeaderStatus();
     renderNowPlayingBar();
+    renderCircleVoiceBar();
+    renderGroupVoiceModalIfOpen();
     if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
       renderGroupMembersModal();
     }
@@ -3679,6 +5610,9 @@ async function hostKickMember(targetId) {
   activeRoom.members.delete(targetId);
   groupTypingPeers.delete(targetId);
   groupMusicListeners.delete(targetId);
+  if (groupVoice.participants.delete(targetId)) {
+    groupVoiceEngine.removePeer(targetId);
+  }
 
   await publishRoomEncrypted({
     type: "GROUP_MOD_KICK",
@@ -3691,6 +5625,8 @@ async function hostKickMember(targetId) {
   appendSystemGroupNote(`${targetAlias} was removed by host`);
   broadcastPublicGroupBeacon();
   updateChatHeaderStatus();
+  renderCircleVoiceBar();
+  renderGroupVoiceModalIfOpen();
   renderGroupMembersModal();
 }
 
@@ -3760,8 +5696,10 @@ function toggleMuteGroupMember(targetId) {
     groupTypingPeers.delete(targetId);
     showToast(`Muted ${alias} on your screen`);
   }
+  groupVoiceEngine.refreshPeerGain(targetId);
   renderChatMessages();
   updateChatHeaderStatus();
+  renderGroupVoiceModalIfOpen();
   if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
     renderGroupMembersModal();
   }
@@ -3907,6 +5845,24 @@ async function enterGroupRoom(room, createdByMe = false) {
     });
   }
 
+  if (Array.isArray(room.initialVoiceStates)) {
+    for (const vs of room.initialVoiceStates) {
+      if (vs?.anonId && vs.anonId !== prefs.anonId) {
+        applyRemoteVoiceParticipantState(String(vs.anonId), {
+          inVoice: true,
+          alias: vs.alias,
+          colorIndex: vs.colorIndex,
+          role: vs.role,
+          micMode: vs.micMode,
+          pitchPreset: vs.pitchPreset,
+          mutedByHost: vs.mutedByHost,
+          speaking: false,
+        });
+      }
+    }
+  }
+
+  renderCircleVoiceBar();
   renderMiniGameBanner();
   renderChatMessages();
   updateChatHeaderStatus();
@@ -3953,7 +5909,20 @@ function handleInbox(payloadStr) {
       initialAmbientSound: String(data.activeAmbientSound || "NONE"),
       initialSharedMusic: data.sharedMusic || null,
     });
+    if (Array.isArray(data.voiceStates)) {
+      room.initialVoiceStates = data.voiceStates;
+    }
     enterGroupRoom(room, false);
+    return;
+  }
+  if (data?.type === "VOICE_RTC_SIGNAL") {
+    if (!activeRoom?.isGroup || !groupVoice.inVoice) return;
+    if (data.roomId !== activeRoom.id || !data.fromId || !data.envelope) return;
+    decryptRoomPacket(activeRoom.roomKey, String(data.envelope)).then((dec) => {
+      if (dec && dec.roomId === activeRoom?.id && dec.fromId === data.fromId && dec.signal) {
+        groupVoiceEngine.handleIncomingRtcSignal(String(data.fromId), dec.signal);
+      }
+    });
     return;
   }
   if (data?.type === "GROUP_JOIN_REJECT") {
@@ -4045,6 +6014,7 @@ async function enterRoom(room) {
   document.getElementById("piiWarningBox").classList.add("hidden");
   clearReplyTarget();
   hideMentionSuggestions();
+  renderCircleVoiceBar();
   renderMiniGameBanner();
   renderChatMessages();
   updateChatHeaderStatus();
@@ -4108,9 +6078,26 @@ async function handleDecryptedRoomPacket(pkt) {
       } else {
         groupMusicListeners.delete(senderId);
       }
+      if (pkt.voice && typeof pkt.voice === "object") {
+        applyRemoteVoiceParticipantState(senderId, {
+          ...pkt.voice,
+          alias,
+          colorIndex: colorIndexForAnonId(senderId),
+        });
+      }
       if (!existing) {
         updateChatHeaderStatus();
       }
+      return;
+    }
+
+    if (pkt.type === "VOICE_STATE") {
+      applyRemoteVoiceParticipantState(senderId, pkt);
+      return;
+    }
+
+    if (pkt.type === "VOICE_MOD") {
+      handleIncomingVoiceMod(senderId, pkt);
       return;
     }
 
@@ -4120,10 +6107,15 @@ async function handleDecryptedRoomPacket(pkt) {
       activeRoom.members.delete(senderId);
       groupTypingPeers.delete(senderId);
       groupMusicListeners.delete(senderId);
+      if (groupVoice.participants.delete(senderId)) {
+        groupVoiceEngine.removePeer(senderId);
+      }
       appendSystemGroupNote(`${alias} left the circle`);
       checkGroupRosterAndHostFailover();
       if (activeRoom?.hostId === prefs.anonId) broadcastPublicGroupBeacon();
       updateChatHeaderStatus();
+      renderCircleVoiceBar();
+      renderGroupVoiceModalIfOpen();
       if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
         renderGroupMembersModal();
       }
@@ -4159,8 +6151,13 @@ async function handleDecryptedRoomPacket(pkt) {
       activeRoom.members.delete(targetId);
       groupTypingPeers.delete(targetId);
       groupMusicListeners.delete(targetId);
+      if (groupVoice.participants.delete(targetId)) {
+        groupVoiceEngine.removePeer(targetId);
+      }
       appendSystemGroupNote(`${targetAlias} was removed by host`);
       updateChatHeaderStatus();
+      renderCircleVoiceBar();
+      renderGroupVoiceModalIfOpen();
       if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
         renderGroupMembersModal();
       }
@@ -4861,7 +6858,11 @@ function isSharedMusicAudible() {
 
 function refreshAmbientDucking() {
   if (activeAmbientSound !== "NONE") {
-    ambientAudio.update(activeAmbientSound, isAmbientMutedLocally, isSharedMusicAudible());
+    ambientAudio.update(
+      activeAmbientSound,
+      isAmbientMutedLocally,
+      isSharedMusicAudible() || Boolean(groupVoice.isDuckingApplied)
+    );
   }
 }
 
@@ -6930,6 +8931,13 @@ function renderPublicGroupsDirectory() {
     langPill.textContent = LANG_LABELS[item.language] || "বাংলা / EN";
     tagsWrap.appendChild(langPill);
 
+    if (Number(item.voiceCount || 0) > 0) {
+      const voicePill = document.createElement("span");
+      voicePill.className = "group-meta-tag voice-live-tag";
+      voicePill.textContent = `Voice · ${item.voiceCount}`;
+      tagsWrap.appendChild(voicePill);
+    }
+
     if (item.activeMusicTitle) {
       const musicPill = document.createElement("span");
       musicPill.className = "group-meta-tag live-tag";
@@ -7621,6 +9629,88 @@ document.getElementById("shareGroupLinkBtn").onclick = async () => {
     showToast(inviteUrl);
   }
 };
+
+// Group Circle Live Voice Strip, Push-to-Talk & Voice Stage Modal Controls
+document.getElementById("cvJoinVoiceBtn").onclick = () => joinGroupVoiceLounge();
+document.getElementById("cvIdleStageBtn").onclick = () => openGroupVoiceModal();
+document.getElementById("cvOpenStageBtn").onclick = () => openGroupVoiceModal();
+document.getElementById("closeGroupVoiceModalBtn").onclick = () =>
+  document.getElementById("groupVoiceModal").classList.add("hidden");
+
+document.getElementById("cvMicToggleBtn").onclick = () => {
+  const isOpenMic = groupVoice.myRole === "SPEAKER" && groupVoice.myMicMode === "OPEN_MIC";
+  setGroupVoiceMicMode(isOpenMic ? "MUTED" : "OPEN_MIC");
+};
+
+document.getElementById("cvDeafenBtn").onclick = () => toggleGroupVoiceDeafen();
+document.getElementById("gvModalDeafenBtn").onclick = () => toggleGroupVoiceDeafen();
+document.getElementById("cvLeaveVoiceBtn").onclick = () => leaveGroupVoiceLounge(false);
+
+document.getElementById("gvPrimaryActionBtn").onclick = () => {
+  if (groupVoice.inVoice) {
+    leaveGroupVoiceLounge(false);
+    document.getElementById("groupVoiceModal").classList.add("hidden");
+  } else {
+    joinGroupVoiceLounge();
+  }
+};
+
+document.querySelectorAll("#gvMicModeSegment .seg-btn").forEach((btn) => {
+  btn.onclick = () => setGroupVoiceMicMode(btn.dataset.vmode || "MUTED");
+});
+
+document.querySelectorAll("#gvPitchSegment .seg-btn").forEach((btn) => {
+  btn.onclick = () => setGroupVoicePitchPreset(btn.dataset.vpitch || "NATURAL");
+});
+
+document.getElementById("gvCleanAudioBtn").onclick = () => toggleGroupVoiceCleanAudio();
+
+document.getElementById("gvOutputSinkSelect").onchange = (e) => {
+  groupVoiceEngine.applyOutputSink(e.target.value);
+};
+
+function bindPushToTalkButton(btnId) {
+  const el = document.getElementById(btnId);
+  if (!el) return;
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {}
+    beginVoicePushToTalk();
+  });
+  const release = () => endVoicePushToTalk();
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+  el.addEventListener("lostpointercapture", release);
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+bindPushToTalkButton("cvPttHoldBtn");
+bindPushToTalkButton("gvModalPttBtn");
+
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || e.repeat) return;
+  if (!activeRoom?.isGroup || !groupVoice.inVoice || groupVoice.myMicMode !== "PUSH_TO_TALK") return;
+  const tag = String(document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) {
+    return;
+  }
+  e.preventDefault();
+  beginVoicePushToTalk();
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && groupVoice.isPttPressed) {
+    endVoicePushToTalk();
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (groupVoice.isPttPressed) {
+    endVoicePushToTalk();
+  }
+});
 
 document.querySelectorAll("#regionOptions .seg-btn").forEach((btn) => {
   btn.onclick = () => {

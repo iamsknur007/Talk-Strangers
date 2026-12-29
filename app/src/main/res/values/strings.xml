@@ -13,4 +13,22 @@
     <string name="groups_live_header">LIVE PUBLIC CIRCLES</string>
     <string name="groups_empty_title">No public circles broadcasting right now</string>
     <string name="groups_empty_subtitle">Tap Quick-join or Create circle to open the first late-night room — others will discover it live.</string>
+    <string name="voice_bar_idle_title">Circle Voice</string>
+    <string name="voice_bar_idle_subtitle">Listen-first · No mic needed to join</string>
+    <string name="voice_join_action">Join Voice</string>
+    <string name="voice_leave_action">Leave Voice</string>
+    <string name="voice_hold_short">Hold</string>
+    <string name="voice_hold_to_speak">Hold to Speak</string>
+    <string name="voice_releasing_active">Transmitting live…</string>
+    <string name="voice_stage_title">Voice circle.</string>
+    <string name="voice_stage_subtitle">Up to 6 live speakers, unlimited listeners. Shared music ducks automatically when someone speaks.</string>
+    <string name="voice_speakers_header">LIVE SPEAKERS</string>
+    <string name="voice_listeners_header">LISTENING IN</string>
+    <string name="voice_mode_header">YOUR MIC MODE</string>
+    <string name="voice_disguise_header">ANONYMOUS VOICE DISGUISE (PRE-ENCRYPTED)</string>
+    <string name="voice_dsp_title">Clean mic DSP</string>
+    <string name="voice_dsp_subtitle">Echo cancellation, noise suppression &amp; 85 Hz rumble filter</string>
+    <string name="voice_join_listen_cta">Join Voice (Listen Only)</string>
+    <string name="voice_host_mute_mic">Mute mic</string>
+    <string name="voice_host_to_listener">To listener</string>
 </resources>

@@ -121,6 +121,7 @@ fun SharedNowPlayingBar(
     onYouTubeEmbedError: (Int) -> Unit,
     onYouTubeMetaResolved: (String, String, String) -> Unit,
     onRetryPlayableYouTube: () -> Unit = {},
+    isDuckedByVoice: Boolean = false,
 ) {
     val track = musicState.activeTrack
     val uriHandler = LocalUriHandler.current
@@ -220,6 +221,7 @@ fun SharedNowPlayingBar(
                             shouldPlay = musicState.isPlaying,
                             targetPositionSec = musicState.currentEstimatedPositionSec(),
                             isMuted = musicState.isLocallyMuted,
+                            isDuckedByVoice = isDuckedByVoice,
                             commandNonce = musicState.commandNonce,
                             onUserStateChange = onYouTubeUserStateChange,
                             onEmbedError = onYouTubeEmbedError,
@@ -249,6 +251,7 @@ fun SharedNowPlayingBar(
                                 shouldPlay = musicState.isPlaying,
                                 targetPositionSec = musicState.currentEstimatedPositionSec(),
                                 isMuted = musicState.isLocallyMuted,
+                                isDuckedByVoice = isDuckedByVoice,
                                 commandNonce = musicState.commandNonce,
                                 onUserStateChange = onYouTubeUserStateChange,
                                 onEmbedError = onYouTubeEmbedError,
@@ -451,6 +454,7 @@ private fun YouTubeOfficialPlayerView(
     shouldPlay: Boolean,
     targetPositionSec: Double,
     isMuted: Boolean,
+    isDuckedByVoice: Boolean,
     commandNonce: Long,
     onUserStateChange: (Boolean, Double) -> Unit,
     onEmbedError: (Int) -> Unit,
@@ -469,6 +473,13 @@ private fun YouTubeOfficialPlayerView(
 
     LaunchedEffect(syncCommandJs, webViewRef) {
         webViewRef?.evaluateJavascript(syncCommandJs, null)
+    }
+
+    LaunchedEffect(isDuckedByVoice, webViewRef) {
+        webViewRef?.evaluateJavascript(
+            "window.tsSetDucked && window.tsSetDucked($isDuckedByVoice);",
+            null
+        )
     }
 
     // Google Play & YouTube policy compliance: pause YouTube playback whenever app moves to background
@@ -604,19 +615,27 @@ private fun buildYouTubeIframeHtml(
     var player = null;
     var isReady = false;
     var activeVid = $quotedVid;
-    var pendingState = { vid: $quotedVid, play: $initialPlay, sec: $initialSec, muted: $initialMuted };
+    var pendingState = { vid: $quotedVid, play: $initialPlay, sec: $initialSec, muted: $initialMuted, ducked: false };
     var suppressUntil = 0;
 
     function markSuppress(ms) {
       suppressUntil = Date.now() + (ms || 950);
     }
 
+    window.tsSetDucked = function(ducked) {
+      pendingState.ducked = !!ducked;
+      if (isReady && player && player.setVolume) {
+        try { player.setVolume(pendingState.ducked ? 22 : 100); } catch (e) {}
+      }
+    };
+
     window.tsApplySync = function(vid, shouldPlay, targetSec, muted) {
-      pendingState = { vid: vid, play: shouldPlay, sec: targetSec || 0, muted: !!muted };
+      pendingState = { vid: vid, play: shouldPlay, sec: targetSec || 0, muted: !!muted, ducked: !!pendingState.ducked };
       if (!isReady || !player) return;
       markSuppress(1100);
       try {
         if (muted) player.mute(); else player.unMute();
+        if (player.setVolume) player.setVolume(pendingState.ducked ? 22 : 100);
         if (activeVid !== vid) {
           activeVid = vid;
           if (shouldPlay) {
