@@ -1,5 +1,6 @@
 package com.example.data.relay
 
+import com.example.data.AmbientSound
 import com.example.data.ChatLanguage
 import com.example.data.ChatMessage
 import com.example.data.ChatRoom
@@ -8,6 +9,9 @@ import com.example.data.CodeGenerator
 import com.example.data.MessageKind
 import com.example.data.MiniGame
 import com.example.data.Region
+import com.example.data.SketchColor
+import com.example.data.SketchStroke
+import com.example.data.SketchWidth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 sealed interface RelayEvent {
@@ -25,11 +30,51 @@ sealed interface RelayEvent {
     data class PeerTyping(val isTyping: Boolean) : RelayEvent
     data class GameUpdated(val game: MiniGame, val promptIndex: Long) : RelayEvent
     data class PeerLeft(val roomId: String) : RelayEvent
+
+    // Shared Rituals (100% Wire-Compatible across Android & Web)
+    data class BlindCommitReceived(
+        val cardId: String,
+        val senderId: String,
+        val prompt: String,
+        val sealedEnvelope: String,
+        val createdAtMillis: Long,
+    ) : RelayEvent
+
+    data class BlindRevealReceived(
+        val cardId: String,
+        val senderId: String,
+        val revealKeyBase64: String,
+    ) : RelayEvent
+
+    data class CapsuleOfferReceived(
+        val capsuleId: String,
+        val senderId: String,
+        val label: String,
+        val sealedEnvelope: String,
+        val createdAtMillis: Long,
+    ) : RelayEvent
+
+    data class CapsuleUnlockReceived(
+        val capsuleId: String,
+        val senderId: String,
+        val sealedEnvelope: String,
+    ) : RelayEvent
+
+    data class CapsuleOpenReceived(
+        val capsuleId: String,
+        val senderId: String,
+        val revealKeyBase64: String,
+    ) : RelayEvent
+
+    data class SketchOpenedByPeer(val senderId: String, val isOpen: Boolean) : RelayEvent
+    data class SketchStrokeReceived(val stroke: SketchStroke, val done: Boolean) : RelayEvent
+    data class SketchClearedByPeer(val senderId: String) : RelayEvent
+    data class AmbientSynced(val sound: AmbientSound, val senderId: String) : RelayEvent
 }
 
 /**
  * Coordinates zero-signup 1-on-1 matchmaking, Return Code reconnection, and
- * AES-256-GCM end-to-end encrypted live chat rooms between Android and Web clients.
+ * AES-256-GCM end-to-end encrypted live chat rooms + shared rituals between Android and Web clients.
  */
 class LiveRelayEngine(
     private val scope: CoroutineScope,
@@ -42,7 +87,7 @@ class LiveRelayEngine(
 
     val isConnected: StateFlow<Boolean> = mqtt.connected
 
-    private val _events = MutableSharedFlow<RelayEvent>(extraBufferCapacity = 64)
+    private val _events = MutableSharedFlow<RelayEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<RelayEvent> = _events.asSharedFlow()
 
     private val inboxTopic = "$TOPIC_PREFIX/inbox/$myAnonId"
@@ -175,40 +220,152 @@ class LiveRelayEngine(
         activeReconnectTopic = null
     }
 
-    fun sendEncryptedChatMessage(message: ChatMessage): Boolean {
+    private fun publishEncryptedToRoom(json: JSONObject): Boolean {
         val room = currentRoom ?: return false
-        val plain = JSONObject().apply {
-            put("type", "MSG")
-            put("id", message.id)
-            put("senderId", myAnonId)
-            put("text", message.text)
-            put("kind", message.kind)
-            put("ts", message.createdAtMillis)
-        }.toString()
-        val encrypted = TransportCrypto.encryptPacket(room.roomKeyBase64, plain)
+        val encrypted = TransportCrypto.encryptPacket(room.roomKeyBase64, json.toString())
         return mqtt.publish(roomTopic(room.id), encrypted)
     }
 
+    fun sendEncryptedChatMessage(message: ChatMessage): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "MSG")
+                put("id", message.id)
+                put("senderId", myAnonId)
+                put("text", message.text)
+                put("kind", message.kind)
+                put("ts", message.createdAtMillis)
+            }
+        )
+    }
+
     fun sendTyping(isTyping: Boolean) {
-        val room = currentRoom ?: return
-        val plain = JSONObject().apply {
-            put("type", "TYPING")
-            put("senderId", myAnonId)
-            put("typing", isTyping)
-        }.toString()
-        mqtt.publish(roomTopic(room.id), TransportCrypto.encryptPacket(room.roomKeyBase64, plain))
+        publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "TYPING")
+                put("senderId", myAnonId)
+                put("typing", isTyping)
+            }
+        )
     }
 
     fun sendGameUpdate(game: MiniGame, promptIndex: Long) {
         val room = currentRoom ?: return
         currentRoom = room.copy(activeGame = game.name, gamePromptIndex = promptIndex)
-        val plain = JSONObject().apply {
-            put("type", "GAME")
-            put("senderId", myAnonId)
-            put("game", game.name)
-            put("promptIndex", promptIndex)
-        }.toString()
-        mqtt.publish(roomTopic(room.id), TransportCrypto.encryptPacket(room.roomKeyBase64, plain))
+        publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "GAME")
+                put("senderId", myAnonId)
+                put("game", game.name)
+                put("promptIndex", promptIndex)
+            }
+        )
+    }
+
+    // --- Shared Ritual Packets ---
+
+    fun sendBlindCommit(cardId: String, prompt: String, sealedEnvelope: String, createdAtMillis: Long): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "BLIND_COMMIT")
+                put("senderId", myAnonId)
+                put("cardId", cardId)
+                put("prompt", prompt)
+                put("sealed", sealedEnvelope)
+                put("ts", createdAtMillis)
+            }
+        )
+    }
+
+    fun sendBlindReveal(cardId: String, revealKeyBase64: String): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "BLIND_REVEAL")
+                put("senderId", myAnonId)
+                put("cardId", cardId)
+                put("revealKey", revealKeyBase64)
+            }
+        )
+    }
+
+    fun sendCapsuleOffer(capsuleId: String, label: String, sealedEnvelope: String, createdAtMillis: Long): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "CAPSULE_OFFER")
+                put("senderId", myAnonId)
+                put("capsuleId", capsuleId)
+                put("label", label)
+                put("sealed", sealedEnvelope)
+                put("ts", createdAtMillis)
+            }
+        )
+    }
+
+    fun sendCapsuleUnlock(capsuleId: String, sealedEnvelope: String): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "CAPSULE_UNLOCK")
+                put("senderId", myAnonId)
+                put("capsuleId", capsuleId)
+                put("sealed", sealedEnvelope)
+            }
+        )
+    }
+
+    fun sendCapsuleOpen(capsuleId: String, revealKeyBase64: String): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "CAPSULE_OPEN")
+                put("senderId", myAnonId)
+                put("capsuleId", capsuleId)
+                put("revealKey", revealKeyBase64)
+            }
+        )
+    }
+
+    fun sendSketchOpenState(isOpen: Boolean) {
+        publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "SKETCH_OPEN")
+                put("senderId", myAnonId)
+                put("open", isOpen)
+            }
+        )
+    }
+
+    fun sendSketchStroke(stroke: SketchStroke, done: Boolean) {
+        val ptsArr = JSONArray()
+        stroke.points.forEach { ptsArr.put(it) }
+        publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "SKETCH_STROKE")
+                put("senderId", myAnonId)
+                put("strokeId", stroke.id)
+                put("color", stroke.color.name)
+                put("width", stroke.width.name)
+                put("pts", ptsArr)
+                put("done", done)
+            }
+        )
+    }
+
+    fun sendSketchClear() {
+        publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "SKETCH_CLEAR")
+                put("senderId", myAnonId)
+            }
+        )
+    }
+
+    fun sendAmbientSync(sound: AmbientSound): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "AMBIENT_SYNC")
+                put("senderId", myAnonId)
+                put("sound", sound.name)
+            }
+        )
     }
 
     fun leaveRoom() {
@@ -440,6 +597,117 @@ class LiveRelayEngine(
                 val idx = json.optLong("promptIndex", 0L)
                 currentRoom = room.copy(activeGame = game.name, gamePromptIndex = idx)
                 _events.tryEmit(RelayEvent.GameUpdated(game, idx))
+            }
+            "BLIND_COMMIT" -> {
+                val cardId = json.optString("cardId")
+                val prompt = json.optString("prompt")
+                val sealed = json.optString("sealed")
+                val ts = json.optLong("ts", System.currentTimeMillis())
+                if (cardId.isNotBlank() && sealed.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.BlindCommitReceived(
+                            cardId = cardId,
+                            senderId = senderId,
+                            prompt = prompt,
+                            sealedEnvelope = sealed,
+                            createdAtMillis = ts
+                        )
+                    )
+                }
+            }
+            "BLIND_REVEAL" -> {
+                val cardId = json.optString("cardId")
+                val revealKey = json.optString("revealKey")
+                if (cardId.isNotBlank() && revealKey.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.BlindRevealReceived(
+                            cardId = cardId,
+                            senderId = senderId,
+                            revealKeyBase64 = revealKey
+                        )
+                    )
+                }
+            }
+            "CAPSULE_OFFER" -> {
+                val capsuleId = json.optString("capsuleId")
+                val label = json.optString("label", "Midnight keepsake")
+                val sealed = json.optString("sealed")
+                val ts = json.optLong("ts", System.currentTimeMillis())
+                if (capsuleId.isNotBlank() && sealed.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.CapsuleOfferReceived(
+                            capsuleId = capsuleId,
+                            senderId = senderId,
+                            label = label,
+                            sealedEnvelope = sealed,
+                            createdAtMillis = ts
+                        )
+                    )
+                }
+            }
+            "CAPSULE_UNLOCK" -> {
+                val capsuleId = json.optString("capsuleId")
+                val sealed = json.optString("sealed")
+                if (capsuleId.isNotBlank() && sealed.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.CapsuleUnlockReceived(
+                            capsuleId = capsuleId,
+                            senderId = senderId,
+                            sealedEnvelope = sealed
+                        )
+                    )
+                }
+            }
+            "CAPSULE_OPEN" -> {
+                val capsuleId = json.optString("capsuleId")
+                val revealKey = json.optString("revealKey")
+                if (capsuleId.isNotBlank() && revealKey.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.CapsuleOpenReceived(
+                            capsuleId = capsuleId,
+                            senderId = senderId,
+                            revealKeyBase64 = revealKey
+                        )
+                    )
+                }
+            }
+            "SKETCH_OPEN" -> {
+                _events.tryEmit(
+                    RelayEvent.SketchOpenedByPeer(
+                        senderId = senderId,
+                        isOpen = json.optBoolean("open", true)
+                    )
+                )
+            }
+            "SKETCH_STROKE" -> {
+                val strokeId = json.optString("strokeId")
+                val ptsArr = json.optJSONArray("pts")
+                if (strokeId.isNotBlank() && ptsArr != null && ptsArr.length() >= 2) {
+                    val maxLen = ptsArr.length().coerceAtMost(600)
+                    val pts = ArrayList<Int>(maxLen)
+                    for (i in 0 until maxLen) {
+                        pts.add(ptsArr.optInt(i, 0).coerceIn(0, 1000))
+                    }
+                    _events.tryEmit(
+                        RelayEvent.SketchStrokeReceived(
+                            stroke = SketchStroke(
+                                id = strokeId,
+                                authorId = senderId,
+                                color = SketchColor.fromRaw(json.optString("color")),
+                                width = SketchWidth.fromRaw(json.optString("width")),
+                                points = pts
+                            ),
+                            done = json.optBoolean("done", false)
+                        )
+                    )
+                }
+            }
+            "SKETCH_CLEAR" -> {
+                _events.tryEmit(RelayEvent.SketchClearedByPeer(senderId))
+            }
+            "AMBIENT_SYNC" -> {
+                val sound = AmbientSound.fromRaw(json.optString("sound"))
+                _events.tryEmit(RelayEvent.AmbientSynced(sound = sound, senderId = senderId))
             }
             "LEAVE" -> {
                 mqtt.unsubscribe(roomTopic(room.id))

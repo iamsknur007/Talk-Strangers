@@ -80,7 +80,8 @@ class ChatVaultRepository(
         durationSeconds: Long,
     ) = withContext(Dispatchers.IO) {
         val bodyEnc = SqlVaultCrypto.encrypt(message.text)
-        val previewEnc = SqlVaultCrypto.encrypt(message.text.take(140))
+        val previewText = com.example.data.RitualPayloadCodec.humanPreviewFor(message.kind, message.text)
+        val previewEnc = SqlVaultCrypto.encrypt(previewText.take(140))
         dao.insertMessage(
             SavedChatMessageEntity(
                 messageId = message.id,
@@ -108,9 +109,11 @@ class ChatVaultRepository(
         durationSeconds: Long,
         messageCount: Int,
         lastMessageText: String,
+        lastMessageKind: String = com.example.data.MessageKind.TEXT.name,
     ) = withContext(Dispatchers.IO) {
+        val cleanPreview = com.example.data.RitualPayloadCodec.humanPreviewFor(lastMessageKind, lastMessageText)
         val previewEnc = SqlVaultCrypto.encrypt(
-            lastMessageText.ifBlank { "Session ended" }.take(140)
+            cleanPreview.ifBlank { "Session ended" }.take(140)
         )
         dao.updateSessionSummary(
             roomId = roomId,

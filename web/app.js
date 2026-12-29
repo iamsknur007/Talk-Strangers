@@ -1,5 +1,5 @@
-// Talk Stranges — Zero-Signup Cross-Platform Live Chat + Encrypted Web Vault (AES-256-GCM + IndexedDB)
-// Wire-compatible 1:1 with the Android app (MQTT v3.1.1 over WSS + NIST AES-256-GCM room encryption).
+// Talk Stranges — Zero-Signup Cross-Platform Live Chat + Shared Rituals + Encrypted Web Vault (AES-256-GCM + IndexedDB)
+// Wire-compatible 1:1 with the Android app (MQTT v3.1.1 over WSS + NIST AES-256-GCM room & commit-reveal encryption).
 
 (function purgeLegacyAuthCache() {
   try {
@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=8")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=9")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=8${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=9${window.location.hash}`);
   }
 })();
 
@@ -46,6 +46,40 @@ const LANG_LABELS = {
   BANGLA: "বাংলা",
   ENGLISH: "English",
 };
+
+const AMBIENT_SOUNDS = {
+  RAIN: {
+    title: "Monsoon Rain",
+    subtitle: "Steady late-night rain on tin & leaves",
+    shortLabel: "Rain",
+  },
+  TRAIN: {
+    title: "Midnight Train",
+    subtitle: "Sleeping-car hum & gentle track rhythm",
+    shortLabel: "Train",
+  },
+  VINYL: {
+    title: "Vinyl Warmth",
+    subtitle: "Soft room tone & warm dust crackle",
+    shortLabel: "Vinyl",
+  },
+  NONE: {
+    title: "Silence",
+    subtitle: "Turn off shared room audio",
+    shortLabel: "Off",
+  },
+};
+
+const BLIND_CARD_PROMPTS = [
+  "What's something you pretend not to care about, but actually do?",
+  "Honest first impression of our vibe in three words?",
+  "এমন একটা কথা যা আজ কাউকে বলতে ইচ্ছে করছে কিন্তু বলা হয়নি?",
+  "What song or memory matches your exact mood tonight?",
+  "What's a quiet dream you haven't told your friends yet?",
+  "রাত ২টায় একা হাঁটতে বের হলে কোথায় যেতে চাইবে?",
+  "What truth did it take you too long to accept?",
+  "If tonight had a movie title, what would you call it?",
+];
 
 const WAITING_LINES = [
   "Brewing a cup of cha while finding your stranger…",
@@ -149,7 +183,7 @@ const REPORT_REASONS = [
 ];
 
 // ============================================================================
-// 1. CRYPTOGRAPHIC HELPERS (Web Crypto AES-256-GCM — Vault & Transport)
+// 1. CRYPTOGRAPHIC HELPERS (Web Crypto AES-256-GCM — Vault, Transport & Rituals)
 // ============================================================================
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -209,8 +243,275 @@ async function decryptRoomPacket(roomKeyBase64, envelopeStr) {
   }
 }
 
+function humanPreviewFor(kind, text) {
+  if (kind === "BLIND_CARD") {
+    try {
+      const p = JSON.parse(text);
+      return p?.prompt ? `Blind Card · ${p.prompt}` : "Revealed Blind Answer Card";
+    } catch {
+      return "Revealed Blind Answer Card";
+    }
+  }
+  if (kind === "TRUST_CAPSULE") {
+    try {
+      const p = JSON.parse(text);
+      return p?.label ? `Trust Capsule · ${p.label}` : "Unlocked Trust Capsule";
+    } catch {
+      return "Unlocked Trust Capsule";
+    }
+  }
+  if (kind === "NAPKIN_SKETCH") {
+    return "Shared Napkin Sketch";
+  }
+  return String(text || "");
+}
+
 // ============================================================================
-// 2. SECURE WEB STORAGE VAULT (Non-Extractable AES-256-GCM Key + IndexedDB)
+// 2. PROCEDURAL WEB AUDIO SOUNDSCAPE ENGINE (Zero MP3 Assets, Zero Permissions)
+// ============================================================================
+class WebAmbientAudioEngine {
+  constructor() {
+    this.ctx = null;
+    this.masterGain = null;
+    this.activeSourceNodes = [];
+    this.cadenceTimer = null;
+    this.pinkBuffer = null;
+    this.brownBuffer = null;
+    this.crackleBuffer = null;
+    this.currentSound = "NONE";
+    this.isMuted = false;
+  }
+
+  ensureContext() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.0001;
+      this.masterGain.connect(this.ctx.destination);
+      this.buildBuffers();
+    }
+    return this.ctx;
+  }
+
+  unlock() {
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  buildBuffers() {
+    if (!this.ctx) return;
+    const sr = this.ctx.sampleRate;
+    const len = sr * 5; // 5-second seamless buffers
+
+    this.pinkBuffer = this.ctx.createBuffer(1, len, sr);
+    this.brownBuffer = this.ctx.createBuffer(1, len, sr);
+    this.crackleBuffer = this.ctx.createBuffer(1, len, sr);
+
+    const pinkOut = this.pinkBuffer.getChannelData(0);
+    const brownOut = this.brownBuffer.getChannelData(0);
+    const crackleOut = this.crackleBuffer.getChannelData(0);
+
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let brown = 0;
+    let dropEnv = 0;
+
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + white * 0.099046;
+      b1 = 0.963 * b1 + white * 0.2965164;
+      b2 = 0.57 * b2 + white * 1.0526913;
+      const pink = (b0 + b1 + b2 + white * 0.1848) * 0.16;
+      brown = (brown + 0.024 * white) / 1.024;
+
+      if (Math.random() < 0.0014) {
+        dropEnv = 0.25 + Math.random() * 0.45;
+      }
+      dropEnv *= 0.95;
+
+      // Cross-fade edges slightly for seamless loop
+      const edgeFade = i < 600 ? i / 600 : i > len - 600 ? (len - i) / 600 : 1;
+      pinkOut[i] = pink * edgeFade;
+      brownOut[i] = brown * 0.65 * edgeFade;
+      crackleOut[i] = dropEnv * white * 0.5 * edgeFade;
+    }
+  }
+
+  teardownSources() {
+    clearInterval(this.cadenceTimer);
+    this.cadenceTimer = null;
+    for (const node of this.activeSourceNodes) {
+      try {
+        node.stop?.();
+        node.disconnect?.();
+      } catch {}
+    }
+    this.activeSourceNodes = [];
+  }
+
+  update(sound, muted) {
+    const prevSound = this.currentSound;
+    this.currentSound = sound || "NONE";
+    this.isMuted = Boolean(muted);
+
+    if (this.currentSound === "NONE" || this.isMuted) {
+      if (this.ctx && this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.14);
+      }
+      if (this.currentSound === "NONE") {
+        setTimeout(() => {
+          if (this.currentSound === "NONE") this.teardownSources();
+        }, 350);
+      }
+      return true;
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+
+    if (prevSound !== this.currentSound || this.activeSourceNodes.length === 0) {
+      this.teardownSources();
+      this.mountPresetGraph(this.currentSound);
+    }
+
+    this.masterGain.gain.setTargetAtTime(0.32, ctx.currentTime, 0.22);
+    return ctx.state === "running";
+  }
+
+  mountPresetGraph(sound) {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+
+    if (sound === "RAIN") {
+      const pinkSrc = ctx.createBufferSource();
+      pinkSrc.buffer = this.pinkBuffer;
+      pinkSrc.loop = true;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 1650;
+
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.frequency.value = 0.11;
+      lfoGain.gain.value = 260;
+      lfo.connect(lfoGain);
+      lfoGain.connect(lp.frequency);
+
+      const dropSrc = ctx.createBufferSource();
+      dropSrc.buffer = this.crackleBuffer;
+      dropSrc.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 2200;
+      bp.Q.value = 0.8;
+      const dropGain = ctx.createGain();
+      dropGain.gain.value = 0.35;
+
+      pinkSrc.connect(lp);
+      lp.connect(this.masterGain);
+
+      dropSrc.connect(bp);
+      bp.connect(dropGain);
+      dropGain.connect(this.masterGain);
+
+      pinkSrc.start();
+      dropSrc.start();
+      lfo.start();
+      this.activeSourceNodes.push(pinkSrc, dropSrc, lfo, lp, bp, dropGain, lfoGain);
+    } else if (sound === "TRAIN") {
+      const brownSrc = ctx.createBufferSource();
+      brownSrc.buffer = this.brownBuffer;
+      brownSrc.loop = true;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 310;
+
+      brownSrc.connect(lp);
+      lp.connect(this.masterGain);
+      brownSrc.start();
+
+      // Rhythmic rail joint "da-dum ... da-dum" pulse
+      const clackSrc = ctx.createBufferSource();
+      clackSrc.buffer = this.pinkBuffer;
+      clackSrc.loop = true;
+      const clackFilter = ctx.createBiquadFilter();
+      clackFilter.type = "bandpass";
+      clackFilter.frequency.value = 420;
+      clackFilter.Q.value = 1.4;
+      const clackGain = ctx.createGain();
+      clackGain.gain.value = 0.0001;
+
+      clackSrc.connect(clackFilter);
+      clackFilter.connect(clackGain);
+      clackGain.connect(this.masterGain);
+      clackSrc.start();
+
+      const triggerBeat = () => {
+        if (!this.ctx || this.currentSound !== "TRAIN" || this.isMuted) return;
+        const t = this.ctx.currentTime;
+        clackGain.gain.cancelScheduledValues(t);
+        clackGain.gain.setValueAtTime(0.001, t);
+        clackGain.gain.linearRampToValueAtTime(0.32, t + 0.02);
+        clackGain.gain.exponentialRampToValueAtTime(0.01, t + 0.14);
+        clackGain.gain.linearRampToValueAtTime(0.24, t + 0.24);
+        clackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.39);
+      };
+      triggerBeat();
+      this.cadenceTimer = setInterval(triggerBeat, 1420);
+
+      this.activeSourceNodes.push(brownSrc, clackSrc, lp, clackFilter, clackGain);
+    } else if (sound === "VINYL") {
+      const brownSrc = ctx.createBufferSource();
+      brownSrc.buffer = this.brownBuffer;
+      brownSrc.loop = true;
+      const brownGain = ctx.createGain();
+      brownGain.gain.value = 0.28;
+
+      const crackleSrc = ctx.createBufferSource();
+      crackleSrc.buffer = this.crackleBuffer;
+      crackleSrc.loop = true;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 1400;
+      const crackleGain = ctx.createGain();
+      crackleGain.gain.value = 0.42;
+
+      const warmOsc = ctx.createOscillator();
+      warmOsc.type = "sine";
+      warmOsc.frequency.value = 110;
+      const warmGain = ctx.createGain();
+      warmGain.gain.value = 0.018;
+
+      brownSrc.connect(brownGain);
+      brownGain.connect(this.masterGain);
+
+      crackleSrc.connect(hp);
+      hp.connect(crackleGain);
+      crackleGain.connect(this.masterGain);
+
+      warmOsc.connect(warmGain);
+      warmGain.connect(this.masterGain);
+
+      brownSrc.start();
+      crackleSrc.start();
+      warmOsc.start();
+      this.activeSourceNodes.push(brownSrc, crackleSrc, warmOsc, brownGain, hp, crackleGain, warmGain);
+    }
+  }
+}
+
+// ============================================================================
+// 3. SECURE WEB STORAGE VAULT (Non-Extractable AES-256-GCM Key + IndexedDB)
 // ============================================================================
 class SecureWebVault {
   constructor() {
@@ -253,7 +554,6 @@ class SecureWebVault {
       });
       if (existing) return existing;
 
-      // Non-extractable hardware/browser bound AES-256-GCM key
       const freshKey = await crypto.subtle.generateKey(
         { name: "AES-GCM", length: 256 },
         false,
@@ -326,7 +626,8 @@ class SecureWebVault {
   async saveMessage(room, msg, totalCount, durationSeconds) {
     const db = await this.openDb();
     const bodyEnc = await this.encryptField(msg.text);
-    const prevEnc = await this.encryptField(msg.text.slice(0, 140));
+    const readablePreview = humanPreviewFor(msg.kind, msg.text).slice(0, 140);
+    const prevEnc = await this.encryptField(readablePreview);
     await new Promise((resolve, reject) => {
       const tx = db.transaction(["messages", "sessions"], "readwrite");
       tx.objectStore("messages").put({
@@ -362,9 +663,10 @@ class SecureWebVault {
     });
   }
 
-  async updateSessionEnd(roomId, durationSeconds, messageCount, lastText) {
+  async updateSessionEnd(roomId, durationSeconds, messageCount, lastText, lastKind = "TEXT") {
     const db = await this.openDb();
-    const prevEnc = await this.encryptField((lastText || "Session ended").slice(0, 140));
+    const cleanPreview = humanPreviewFor(lastKind, lastText) || "Session ended";
+    const prevEnc = await this.encryptField(cleanPreview.slice(0, 140));
     await new Promise((resolve) => {
       const tx = db.transaction("sessions", "readwrite");
       const store = tx.objectStore("sessions");
@@ -462,7 +764,7 @@ class SecureWebVault {
 }
 
 // ============================================================================
-// 3. MQTT v3.1.1 OVER WEBSOCKET CLIENT (100% Wire-Compatible with Android APK)
+// 4. MQTT v3.1.1 OVER WEBSOCKET CLIENT (100% Wire-Compatible with Android APK)
 // ============================================================================
 class MqttWsClient {
   constructor(clientIdPrefix, onPacket, onStatus) {
@@ -698,9 +1000,10 @@ class MqttWsClient {
 }
 
 // ============================================================================
-// 4. APPLICATION STATE & UI CONTROLLER
+// 5. APPLICATION STATE & SHARED RITUALS CONTROLLER
 // ============================================================================
 const vault = new SecureWebVault();
+const ambientAudio = new WebAmbientAudioEngine();
 const prefs = loadPrefs();
 let mqtt = null;
 
@@ -717,6 +1020,26 @@ let isStrangerTyping = false;
 let endedSummary = null;
 let savedSessionsCache = [];
 let activeVaultSession = null;
+
+// Live Shared Rituals State (RAM only until revealed/pinned)
+let activeBlindCards = [];
+let activeTrustCapsules = [];
+let sentBlindReveals = new Set();
+let sentCapsuleOpens = new Set();
+let respondingBlindCardId = null;
+let blindPromptCursor = 0;
+let unlockingCapsuleId = null;
+
+let sketchStrokes = [];
+let peerSketchOpen = false;
+let peerSketchCursor = null;
+let selectedSketchInk = "INK";
+let selectedSketchWidth = "FINE";
+let drawingStroke = null;
+let lastStrokeEmitMs = 0;
+
+let activeAmbientSound = "NONE";
+let isAmbientMutedLocally = false;
 
 let searchSeconds = 0;
 let chatSeconds = 0;
@@ -760,6 +1083,33 @@ function loadPrefs() {
 
 function savePrefs() {
   localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
+}
+
+function resetRitualsMemory() {
+  activeBlindCards = [];
+  activeTrustCapsules = [];
+  sentBlindReveals.clear();
+  sentCapsuleOpens.clear();
+  respondingBlindCardId = null;
+  unlockingCapsuleId = null;
+  sketchStrokes = [];
+  peerSketchOpen = false;
+  peerSketchCursor = null;
+  drawingStroke = null;
+  activeAmbientSound = "NONE";
+  isAmbientMutedLocally = false;
+  ambientAudio.update("NONE", false);
+  closeAllRitualSheets();
+  syncAmbientControls();
+  syncSketchIndicators();
+}
+
+function closeAllRitualSheets() {
+  document.getElementById("icebreakerModal")?.classList.add("hidden");
+  document.getElementById("blindCardModal")?.classList.add("hidden");
+  document.getElementById("trustCapsuleModal")?.classList.add("hidden");
+  document.getElementById("sketchpadModal")?.classList.add("hidden");
+  document.getElementById("ambientModal")?.classList.add("hidden");
 }
 
 function randomReturnCode() {
@@ -832,7 +1182,7 @@ function switchView(viewId) {
 }
 
 // ============================================================================
-// 5. LIVE RELAY BOOTSTRAP & PROTOCOL HANDLERS
+// 6. LIVE RELAY BOOTSTRAP & PROTOCOL HANDLERS
 // ============================================================================
 function inboxTopic() {
   return `${TOPIC_PREFIX}/inbox/${prefs.anonId}`;
@@ -840,6 +1190,12 @@ function inboxTopic() {
 
 function roomTopic(roomId) {
   return `${TOPIC_PREFIX}/room/${roomId}`;
+}
+
+async function publishRoomEncrypted(plainObj) {
+  if (!activeRoom) return false;
+  const env = await encryptRoomPacket(activeRoom.roomKey, plainObj);
+  return mqtt.publish(roomTopic(activeRoom.id), env);
 }
 
 function initRelay() {
@@ -859,6 +1215,7 @@ function initRelay() {
 }
 
 function startLobbySearch() {
+  ambientAudio.unlock();
   stopActiveSession(false);
   showError(null);
 
@@ -901,6 +1258,7 @@ function startLobbySearch() {
 }
 
 function startReconnectMatch(rawCode, note) {
+  ambientAudio.unlock();
   const cleanCode = normalizeCode(rawCode);
   if (cleanCode.length !== 6) {
     showToast("Enter a 6-character Return Code");
@@ -963,6 +1321,7 @@ function cancelSearch() {
 
 function stopActiveSession(notifyLeave) {
   cancelSearch();
+  resetRitualsMemory();
   if (activeRoom) {
     const r = activeRoom;
     activeRoom = null;
@@ -1120,6 +1479,7 @@ function handleInbox(payloadStr) {
 
 async function enterRoom(room) {
   cancelSearch();
+  resetRitualsMemory();
   activeRoom = room;
   activeMessages = [];
   isStrangerTyping = false;
@@ -1138,12 +1498,14 @@ async function enterRoom(room) {
   document.getElementById("piiWarningBox").classList.add("hidden");
   renderMiniGameBanner();
   renderChatMessages();
+  updateChatHeaderStatus();
   switchView("viewChat");
   startChatClock();
 }
 
 async function handleDecryptedRoomPacket(pkt) {
   if (!activeRoom || pkt.senderId === prefs.anonId) return;
+
   if (pkt.type === "MSG") {
     const msg = {
       id: pkt.id || `msg_${Date.now()}_${randomHex(6)}`,
@@ -1157,7 +1519,13 @@ async function handleDecryptedRoomPacket(pkt) {
     if (!msg.text) return;
     if (!activeMessages.some((m) => m.id === msg.id)) {
       activeMessages.push(msg);
+      activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
       isStrangerTyping = false;
+      if (msg.kind === "NAPKIN_SKETCH") {
+        sketchStrokes = [];
+        peerSketchCursor = null;
+        renderLiveNapkinCanvas();
+      }
       renderChatMessages();
       updateChatHeaderStatus();
       await vault.saveMessage(activeRoom, msg, activeMessages.length, chatSeconds);
@@ -1171,9 +1539,525 @@ async function handleDecryptedRoomPacket(pkt) {
     activeRoom.activeGame = pkt.game || "NONE";
     activeRoom.gamePromptIndex = Number(pkt.promptIndex || 0);
     renderMiniGameBanner();
+  } else if (pkt.type === "BLIND_COMMIT") {
+    const cardId = String(pkt.cardId || "");
+    const sealed = String(pkt.sealed || "");
+    if (!cardId || !sealed) return;
+    let entry = activeBlindCards.find((c) => c.cardId === cardId);
+    if (!entry) {
+      entry = {
+        cardId,
+        prompt: String(pkt.prompt || "Blind question"),
+        initiatedByMe: false,
+        ts: Number(pkt.ts || Date.now()),
+        myAnswerPlain: null,
+        mySealed: null,
+        myRevealKey: null,
+        peerSealed: sealed,
+        peerRevealKey: null,
+        peerAnswerPlain: null,
+        archived: false,
+      };
+      activeBlindCards.push(entry);
+    } else {
+      if (!entry.prompt && pkt.prompt) entry.prompt = String(pkt.prompt);
+      entry.peerSealed = sealed;
+    }
+    await reconcileBlindCard(cardId);
+  } else if (pkt.type === "BLIND_REVEAL") {
+    const cardId = String(pkt.cardId || "");
+    const revealKey = String(pkt.revealKey || "");
+    if (!cardId || !revealKey) return;
+    let entry = activeBlindCards.find((c) => c.cardId === cardId);
+    if (!entry) {
+      entry = {
+        cardId,
+        prompt: "",
+        initiatedByMe: false,
+        ts: Date.now(),
+        myAnswerPlain: null,
+        mySealed: null,
+        myRevealKey: null,
+        peerSealed: null,
+        peerRevealKey: revealKey,
+        peerAnswerPlain: null,
+        archived: false,
+      };
+      activeBlindCards.push(entry);
+    } else {
+      entry.peerRevealKey = revealKey;
+    }
+    await reconcileBlindCard(cardId);
+  } else if (pkt.type === "CAPSULE_OFFER") {
+    const capsuleId = String(pkt.capsuleId || "");
+    const sealed = String(pkt.sealed || "");
+    if (!capsuleId || !sealed) return;
+    let cap = activeTrustCapsules.find((c) => c.capsuleId === capsuleId);
+    if (!cap) {
+      cap = {
+        capsuleId,
+        label: String(pkt.label || "Midnight keepsake"),
+        initiatedByMe: false,
+        ts: Number(pkt.ts || Date.now()),
+        myNotePlain: null,
+        mySealed: null,
+        myRevealKey: null,
+        peerSealed: sealed,
+        peerRevealKey: null,
+        peerNotePlain: null,
+        archived: false,
+      };
+      activeTrustCapsules.push(cap);
+    } else {
+      if (!cap.label && pkt.label) cap.label = String(pkt.label);
+      cap.peerSealed = sealed;
+    }
+    await reconcileTrustCapsule(capsuleId);
+  } else if (pkt.type === "CAPSULE_UNLOCK") {
+    const capsuleId = String(pkt.capsuleId || "");
+    const sealed = String(pkt.sealed || "");
+    if (!capsuleId || !sealed) return;
+    let cap = activeTrustCapsules.find((c) => c.capsuleId === capsuleId);
+    if (!cap) {
+      cap = {
+        capsuleId,
+        label: "Midnight keepsake",
+        initiatedByMe: false,
+        ts: Date.now(),
+        myNotePlain: null,
+        mySealed: null,
+        myRevealKey: null,
+        peerSealed: sealed,
+        peerRevealKey: null,
+        peerNotePlain: null,
+        archived: false,
+      };
+      activeTrustCapsules.push(cap);
+    } else {
+      cap.peerSealed = sealed;
+    }
+    await reconcileTrustCapsule(capsuleId);
+  } else if (pkt.type === "CAPSULE_OPEN") {
+    const capsuleId = String(pkt.capsuleId || "");
+    const revealKey = String(pkt.revealKey || "");
+    if (!capsuleId || !revealKey) return;
+    const cap = activeTrustCapsules.find((c) => c.capsuleId === capsuleId);
+    if (cap) {
+      cap.peerRevealKey = revealKey;
+      await reconcileTrustCapsule(capsuleId);
+    }
+  } else if (pkt.type === "SKETCH_OPEN") {
+    peerSketchOpen = pkt.open !== false;
+    syncSketchIndicators();
+    const sheetOpen = !document.getElementById("sketchpadModal").classList.contains("hidden");
+    if (peerSketchOpen && !sheetOpen) {
+      showToast("Stranger opened the napkin sketchpad — tap + to draw together");
+    }
+  } else if (pkt.type === "SKETCH_STROKE") {
+    const strokeId = String(pkt.strokeId || "");
+    const pts = Array.isArray(pkt.pts)
+      ? pkt.pts.slice(0, 600).map((n) => Math.max(0, Math.min(1000, Math.round(Number(n) || 0))))
+      : [];
+    if (!strokeId || pts.length < 2) return;
+    peerSketchOpen = true;
+    const stroke = {
+      id: strokeId,
+      authorId: pkt.senderId,
+      color: pkt.color || "INK",
+      width: pkt.width || "FINE",
+      points: pts,
+    };
+    const idx = sketchStrokes.findIndex((s) => s.id === strokeId);
+    if (idx >= 0) sketchStrokes[idx] = stroke;
+    else sketchStrokes.push(stroke);
+
+    if (pkt.done) {
+      peerSketchCursor = null;
+    } else {
+      peerSketchCursor = {
+        x: pts[pts.length - 2],
+        y: pts[pts.length - 1],
+        color: stroke.color,
+      };
+    }
+    syncSketchIndicators();
+    renderLiveNapkinCanvas();
+  } else if (pkt.type === "SKETCH_CLEAR") {
+    sketchStrokes = [];
+    peerSketchCursor = null;
+    renderLiveNapkinCanvas();
+  } else if (pkt.type === "AMBIENT_SYNC") {
+    const sound = AMBIENT_SOUNDS[pkt.sound] ? pkt.sound : "NONE";
+    activeAmbientSound = sound;
+    const running = ambientAudio.update(sound, isAmbientMutedLocally);
+    syncAmbientControls();
+    updateChatHeaderStatus();
+    if (sound === "NONE") {
+      showToast("Stranger turned off the room soundscape");
+    } else if (!running && !isAmbientMutedLocally) {
+      showToast(`Stranger tuned to ${AMBIENT_SOUNDS[sound].title} — tap sound icon to listen`);
+    } else {
+      showToast(`Stranger tuned the room to ${AMBIENT_SOUNDS[sound].title}`);
+    }
   } else if (pkt.type === "LEAVE") {
     finishSession(false);
   }
+}
+
+// --- Commit-Reveal Reconciliation & Vault Persistence ---
+
+async function reconcileBlindCard(cardId) {
+  if (!activeRoom) return;
+  const card = activeBlindCards.find((c) => c.cardId === cardId);
+  if (!card) return;
+
+  if (card.mySealed && card.peerSealed && card.myRevealKey && !sentBlindReveals.has(cardId)) {
+    sentBlindReveals.add(cardId);
+    await publishRoomEncrypted({
+      type: "BLIND_REVEAL",
+      senderId: prefs.anonId,
+      cardId,
+      revealKey: card.myRevealKey,
+    });
+  }
+
+  if (!card.peerAnswerPlain && card.peerSealed && card.peerRevealKey) {
+    const dec = await decryptRoomPacket(card.peerRevealKey, card.peerSealed);
+    if (dec?.answer) {
+      card.peerAnswerPlain = String(dec.answer);
+    }
+  }
+
+  const isRevealed = Boolean(card.myAnswerPlain && card.peerAnswerPlain);
+  if (isRevealed && !card.archived) {
+    card.archived = true;
+    const payloadStr = JSON.stringify({
+      cardId: card.cardId,
+      prompt: card.prompt,
+      mine: card.myAnswerPlain,
+      theirs: card.peerAnswerPlain,
+    });
+    const revealedMsg = {
+      id: card.cardId,
+      roomId: activeRoom.id,
+      senderId: prefs.anonId,
+      isMine: Boolean(card.initiatedByMe),
+      text: payloadStr,
+      kind: "BLIND_CARD",
+      ts: card.ts,
+    };
+    if (!activeMessages.some((m) => m.id === revealedMsg.id)) {
+      activeMessages.push(revealedMsg);
+      activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      await vault.saveMessage(activeRoom, revealedMsg, activeMessages.length, chatSeconds);
+      refreshVaultCounts();
+    }
+  }
+
+  renderChatMessages();
+}
+
+async function reconcileTrustCapsule(capsuleId) {
+  if (!activeRoom) return;
+  const cap = activeTrustCapsules.find((c) => c.capsuleId === capsuleId);
+  if (!cap) return;
+
+  if (cap.mySealed && cap.peerSealed && cap.myRevealKey && !sentCapsuleOpens.has(capsuleId)) {
+    sentCapsuleOpens.add(capsuleId);
+    await publishRoomEncrypted({
+      type: "CAPSULE_OPEN",
+      senderId: prefs.anonId,
+      capsuleId,
+      revealKey: cap.myRevealKey,
+    });
+  }
+
+  if (!cap.peerNotePlain && cap.peerSealed && cap.peerRevealKey) {
+    const dec = await decryptRoomPacket(cap.peerRevealKey, cap.peerSealed);
+    if (dec?.note) {
+      cap.peerNotePlain = String(dec.note);
+    }
+  }
+
+  const isUnlocked = Boolean(cap.myNotePlain && cap.peerNotePlain);
+  if (isUnlocked && !cap.archived) {
+    cap.archived = true;
+    const payloadStr = JSON.stringify({
+      capsuleId: cap.capsuleId,
+      label: cap.label,
+      mine: cap.myNotePlain,
+      theirs: cap.peerNotePlain,
+    });
+    const unlockedMsg = {
+      id: cap.capsuleId,
+      roomId: activeRoom.id,
+      senderId: prefs.anonId,
+      isMine: Boolean(cap.initiatedByMe),
+      text: payloadStr,
+      kind: "TRUST_CAPSULE",
+      ts: cap.ts,
+    };
+    if (!activeMessages.some((m) => m.id === unlockedMsg.id)) {
+      activeMessages.push(unlockedMsg);
+      activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      showToast("Mutual Trust Capsule unlocked & saved");
+      await vault.saveMessage(activeRoom, unlockedMsg, activeMessages.length, chatSeconds);
+      refreshVaultCounts();
+    }
+  }
+
+  renderChatMessages();
+}
+
+// --- Shared Ritual User Actions ---
+
+function openBlindCardSheet(targetCardId = null) {
+  document.getElementById("icebreakerModal").classList.add("hidden");
+  respondingBlindCardId = targetCardId;
+  const existing = targetCardId ? activeBlindCards.find((c) => c.cardId === targetCardId) : null;
+
+  document.getElementById("blindCardModalTitle").textContent = existing
+    ? "Reveal Blind Card"
+    : "Blind Simultaneous Card";
+  document.getElementById("submitBlindCardBtn").textContent = existing
+    ? "Seal & reveal both answers"
+    : "Seal & send blind card";
+
+  const composeGroup = document.getElementById("blindPromptComposeGroup");
+  const readonlyBox = document.getElementById("blindPromptReadonlyBox");
+  const promptInput = document.getElementById("blindPromptInput");
+  const answerInput = document.getElementById("blindAnswerInput");
+
+  answerInput.value = "";
+  if (existing) {
+    composeGroup.classList.add("hidden");
+    readonlyBox.classList.remove("hidden");
+    readonlyBox.textContent = existing.prompt;
+  } else {
+    composeGroup.classList.remove("hidden");
+    readonlyBox.classList.add("hidden");
+    promptInput.value = BLIND_CARD_PROMPTS[blindPromptCursor % BLIND_CARD_PROMPTS.length];
+  }
+
+  document.getElementById("blindCardModal").classList.remove("hidden");
+  answerInput.focus();
+}
+
+async function submitBlindCard() {
+  if (!activeRoom) return;
+  const existing = respondingBlindCardId
+    ? activeBlindCards.find((c) => c.cardId === respondingBlindCardId)
+    : null;
+  const promptText = (existing ? existing.prompt : document.getElementById("blindPromptInput").value)
+    .trim()
+    .slice(0, 240);
+  const answerText = document.getElementById("blindAnswerInput").value.trim().slice(0, 500);
+
+  if (!promptText || !answerText) {
+    showToast("Write both a question and your secret answer");
+    return;
+  }
+
+  const cardId = existing ? existing.cardId : `bc_${Date.now()}_${randomHex(6)}`;
+  const ts = existing ? existing.ts : Date.now();
+  const oneTimeKey = generateRoomKeyBase64();
+  const sealed = await encryptRoomPacket(oneTimeKey, { answer: answerText });
+
+  const sent = await publishRoomEncrypted({
+    type: "BLIND_COMMIT",
+    senderId: prefs.anonId,
+    cardId,
+    prompt: promptText,
+    sealed,
+    ts,
+  });
+
+  if (!sent) {
+    showToast("Reconnecting to live relay… try again");
+    return;
+  }
+
+  if (!existing) {
+    activeBlindCards.push({
+      cardId,
+      prompt: promptText,
+      initiatedByMe: true,
+      ts,
+      myAnswerPlain: answerText,
+      mySealed: sealed,
+      myRevealKey: oneTimeKey,
+      peerSealed: null,
+      peerRevealKey: null,
+      peerAnswerPlain: null,
+      archived: false,
+    });
+  } else {
+    existing.myAnswerPlain = answerText;
+    existing.mySealed = sealed;
+    existing.myRevealKey = oneTimeKey;
+  }
+
+  document.getElementById("blindCardModal").classList.add("hidden");
+  respondingBlindCardId = null;
+  await reconcileBlindCard(cardId);
+}
+
+function openTrustCapsuleModal(targetCapsuleId = null) {
+  document.getElementById("icebreakerModal").classList.add("hidden");
+  unlockingCapsuleId = targetCapsuleId;
+  const existing = targetCapsuleId ? activeTrustCapsules.find((c) => c.capsuleId === targetCapsuleId) : null;
+
+  document.getElementById("trustCapsuleModalTitle").textContent = existing
+    ? "Unlock Trust Capsule"
+    : "Mutual Trust Capsule";
+  document.getElementById("trustCapsuleModalDesc").textContent = existing
+    ? `Unlock "${existing.label}" together. Add a reciprocal keepsake or leave blank.`
+    : "Seal a song, social handle, or parting note. Your decryption key stays in your browser until both of you choose to unlock.";
+  document.getElementById("capsuleLabelGroup").classList.toggle("hidden", Boolean(existing));
+  document.getElementById("capsuleNoteLabel").textContent = existing
+    ? "Reciprocal keepsake (optional)"
+    : "Sealed keepsake note";
+  document.getElementById("capsuleNoteInput").placeholder = existing
+    ? "Add your handle, song, or parting note (optional)…"
+    : "e.g. Listen to 'Tomake Chai' tonight — or @handle";
+  document.getElementById("capsuleNoteInput").value = "";
+  document.getElementById("submitTrustCapsuleBtn").textContent = existing
+    ? "Confirm mutual unlock"
+    : "Seal & drop capsule";
+
+  document.getElementById("trustCapsuleModal").classList.remove("hidden");
+  document.getElementById("capsuleNoteInput").focus();
+}
+
+async function submitTrustCapsule() {
+  if (!activeRoom) return;
+  const existing = unlockingCapsuleId
+    ? activeTrustCapsules.find((c) => c.capsuleId === unlockingCapsuleId)
+    : null;
+  const rawNote = document.getElementById("capsuleNoteInput").value.trim().slice(0, 500);
+  const cleanNote = existing ? rawNote || "Unlocked together" : rawNote;
+
+  if (!cleanNote) {
+    showToast("Write a keepsake note to seal inside the capsule");
+    return;
+  }
+
+  const capsuleId = existing ? existing.capsuleId : `cap_${Date.now()}_${randomHex(6)}`;
+  const label = (existing ? existing.label : document.getElementById("capsuleLabelInput").value)
+    .trim()
+    .slice(0, 80) || "Midnight keepsake";
+  const ts = existing ? existing.ts : Date.now();
+  const oneTimeKey = generateRoomKeyBase64();
+  const sealed = await encryptRoomPacket(oneTimeKey, { note: cleanNote });
+
+  const sent = existing
+    ? await publishRoomEncrypted({
+        type: "CAPSULE_UNLOCK",
+        senderId: prefs.anonId,
+        capsuleId,
+        sealed,
+      })
+    : await publishRoomEncrypted({
+        type: "CAPSULE_OFFER",
+        senderId: prefs.anonId,
+        capsuleId,
+        label,
+        sealed,
+        ts,
+      });
+
+  if (!sent) {
+    showToast("Reconnecting to live relay… try again");
+    return;
+  }
+
+  if (!existing) {
+    activeTrustCapsules.push({
+      capsuleId,
+      label,
+      initiatedByMe: true,
+      ts,
+      myNotePlain: cleanNote,
+      mySealed: sealed,
+      myRevealKey: oneTimeKey,
+      peerSealed: null,
+      peerRevealKey: null,
+      peerNotePlain: null,
+      archived: false,
+    });
+  } else {
+    existing.myNotePlain = cleanNote;
+    existing.mySealed = sealed;
+    existing.myRevealKey = oneTimeKey;
+  }
+
+  document.getElementById("trustCapsuleModal").classList.add("hidden");
+  unlockingCapsuleId = null;
+  await reconcileTrustCapsule(capsuleId);
+}
+
+function openSketchpadModal() {
+  document.getElementById("icebreakerModal").classList.add("hidden");
+  document.getElementById("sketchpadModal").classList.remove("hidden");
+  syncSketchIndicators();
+  renderLiveNapkinCanvas();
+  publishRoomEncrypted({ type: "SKETCH_OPEN", senderId: prefs.anonId, open: true });
+}
+
+function closeSketchpadModal() {
+  document.getElementById("sketchpadModal").classList.add("hidden");
+  if (activeRoom) {
+    publishRoomEncrypted({ type: "SKETCH_OPEN", senderId: prefs.anonId, open: false });
+  }
+}
+
+function openAmbientModal() {
+  document.getElementById("icebreakerModal").classList.add("hidden");
+  renderAmbientModal();
+  document.getElementById("ambientModal").classList.remove("hidden");
+}
+
+async function selectAmbientSound(soundKey) {
+  if (!activeRoom) return;
+  ambientAudio.unlock();
+  activeAmbientSound = soundKey;
+  isAmbientMutedLocally = false;
+  ambientAudio.update(soundKey, false);
+  syncAmbientControls();
+  updateChatHeaderStatus();
+  document.getElementById("ambientModal").classList.add("hidden");
+
+  await publishRoomEncrypted({
+    type: "AMBIENT_SYNC",
+    senderId: prefs.anonId,
+    sound: soundKey,
+  });
+
+  showToast(
+    soundKey === "NONE"
+      ? "Room soundscape turned off"
+      : `Synced room to ${AMBIENT_SOUNDS[soundKey].title}`
+  );
+}
+
+function toggleLocalAmbientMute() {
+  ambientAudio.unlock();
+  if (activeAmbientSound === "NONE") {
+    openAmbientModal();
+    return;
+  }
+  // If browser audio context was suspended on peer sync, first tap resumes without muting
+  if (ambientAudio.ctx && ambientAudio.ctx.state !== "running" && !isAmbientMutedLocally) {
+    ambientAudio.update(activeAmbientSound, false);
+    syncAmbientControls();
+    updateChatHeaderStatus();
+    return;
+  }
+  isAmbientMutedLocally = !isAmbientMutedLocally;
+  ambientAudio.update(activeAmbientSound, isAmbientMutedLocally);
+  syncAmbientControls();
+  updateChatHeaderStatus();
+  renderAmbientModal();
 }
 
 async function sendChatMessage(overrideText = null, kind = "TEXT") {
@@ -1214,6 +2098,7 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
   }
 
   activeMessages.push(msg);
+  activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
   renderChatMessages();
   await vault.saveMessage(activeRoom, msg, activeMessages.length, chatSeconds);
   refreshVaultCounts();
@@ -1252,7 +2137,9 @@ async function finishSession(endedByMe, findNext = false) {
   }
   const duration = chatSeconds;
   const count = activeMessages.length;
-  const lastText = activeMessages[activeMessages.length - 1]?.text || "";
+  const lastMsg = activeMessages[activeMessages.length - 1];
+  const lastText = lastMsg?.text || "";
+  const lastKind = lastMsg?.kind || "TEXT";
 
   stopActiveSession(endedByMe);
   clearInterval(clockInterval);
@@ -1266,7 +2153,7 @@ async function finishSession(endedByMe, findNext = false) {
     savePrefs();
   }
 
-  await vault.updateSessionEnd(room.id, duration, count, lastText);
+  await vault.updateSessionEnd(room.id, duration, count, lastText, lastKind);
   await refreshVaultCounts();
   syncLobbyControls();
 
@@ -1296,7 +2183,178 @@ async function finishSession(endedByMe, findNext = false) {
 }
 
 // ============================================================================
-// 6. RENDERING & SAFE DOM BINDINGS
+// 7. VECTOR NAPKIN SKETCH RENDERER & INTERACTIVE CANVAS
+// ============================================================================
+function inkHexFor(colorName) {
+  const dark = prefs.darkMode;
+  if (colorName === "TERRACOTTA") return dark ? "#E26D4B" : "#C8502D";
+  if (colorName === "SAGE") return dark ? "#4CA980" : "#237A56";
+  return dark ? "#F3EFEA" : "#1B1917";
+}
+
+function drawNormalizedStrokesToCanvas(canvas, strokes, cursor = null) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const dark = prefs.darkMode;
+
+  ctx.fillStyle = dark ? "#201E1B" : "#F6F1E7";
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle editorial notebook ruled lines
+  ctx.strokeStyle = dark ? "#2D2A26" : "#E5DDD0";
+  ctx.lineWidth = Math.max(1, w / 500);
+  for (let i = 1; i <= 4; i++) {
+    const y = (h / 5) * i;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  const scale = w / 360;
+  for (const st of strokes) {
+    const pts = st.points || st.p || [];
+    if (pts.length < 2) continue;
+    const colorKey = st.color || st.c || "INK";
+    const widthKey = st.width || st.w || "FINE";
+    const linePx = (widthKey === "BOLD" ? 4.6 : 2.2) * scale;
+
+    ctx.strokeStyle = inkHexFor(colorKey);
+    ctx.fillStyle = inkHexFor(colorKey);
+    ctx.lineWidth = linePx;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    if (pts.length < 4) {
+      const x0 = (pts[0] / 1000) * w;
+      const y0 = (pts[1] / 1000) * h;
+      ctx.beginPath();
+      ctx.arc(x0, y0, linePx * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      let prevX = (pts[0] / 1000) * w;
+      let prevY = (pts[1] / 1000) * h;
+      ctx.moveTo(prevX, prevY);
+      for (let i = 2; i + 1 < pts.length; i += 2) {
+        const nx = (pts[i] / 1000) * w;
+        const ny = (pts[i + 1] / 1000) * h;
+        const midX = (prevX + nx) * 0.5;
+        const midY = (prevY + ny) * 0.5;
+        ctx.quadraticCurveTo(prevX, prevY, midX, midY);
+        prevX = nx;
+        prevY = ny;
+      }
+      ctx.lineTo(prevX, prevY);
+      ctx.stroke();
+    }
+  }
+
+  if (cursor) {
+    const cx = (cursor.x / 1000) * w;
+    const cy = (cursor.y / 1000) * h;
+    const cHex = inkHexFor(cursor.color);
+    ctx.save();
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = cHex;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 12 * scale * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.5 * scale * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function renderLiveNapkinCanvas() {
+  const canvas = document.getElementById("napkinCanvas");
+  if (!canvas) return;
+  drawNormalizedStrokesToCanvas(canvas, sketchStrokes, peerSketchCursor);
+}
+
+function bindNapkinSketchEvents() {
+  const canvas = document.getElementById("napkinCanvas");
+  if (!canvas) return;
+
+  function pointerToNormalized(ev) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return [500, 500];
+    const x = Math.max(0, Math.min(1000, Math.round(((ev.clientX - rect.left) / rect.width) * 1000)));
+    const y = Math.max(0, Math.min(1000, Math.round(((ev.clientY - rect.top) / rect.height) * 1000)));
+    return [x, y];
+  }
+
+  function broadcastStroke(stroke, done) {
+    if (!activeRoom || stroke.points.length < 2) return;
+    publishRoomEncrypted({
+      type: "SKETCH_STROKE",
+      senderId: prefs.anonId,
+      strokeId: stroke.id,
+      color: stroke.color,
+      width: stroke.width,
+      pts: stroke.points,
+      done,
+    });
+  }
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    try {
+      canvas.setPointerCapture(ev.pointerId);
+    } catch {}
+    const [nx, ny] = pointerToNormalized(ev);
+    const stroke = {
+      id: `st_${Date.now()}_${randomHex(6)}`,
+      authorId: prefs.anonId,
+      color: selectedSketchInk,
+      width: selectedSketchWidth,
+      points: [nx, ny],
+    };
+    drawingStroke = stroke;
+    sketchStrokes.push(stroke);
+    lastStrokeEmitMs = Date.now();
+    renderLiveNapkinCanvas();
+    broadcastStroke(stroke, false);
+  });
+
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!drawingStroke) return;
+    ev.preventDefault();
+    const [nx, ny] = pointerToNormalized(ev);
+    const pts = drawingStroke.points;
+    if (pts.length >= 480) return;
+    const lx = pts[pts.length - 2];
+    const ly = pts[pts.length - 1];
+    if (Math.abs(nx - lx) + Math.abs(ny - ly) >= 6) {
+      pts.push(nx, ny);
+      renderLiveNapkinCanvas();
+      const now = Date.now();
+      if (now - lastStrokeEmitMs >= 85) {
+        lastStrokeEmitMs = now;
+        broadcastStroke(drawingStroke, false);
+      }
+    }
+  });
+
+  function finishStroke(ev) {
+    if (!drawingStroke) return;
+    ev.preventDefault();
+    const finished = drawingStroke;
+    drawingStroke = null;
+    renderLiveNapkinCanvas();
+    broadcastStroke(finished, true);
+  }
+
+  canvas.addEventListener("pointerup", finishStroke);
+  canvas.addEventListener("pointercancel", finishStroke);
+}
+
+// ============================================================================
+// 8. RENDERING & SAFE DOM BINDINGS (Zero innerHTML with user strings)
 // ============================================================================
 function startSearchClock() {
   clearInterval(clockInterval);
@@ -1323,8 +2381,56 @@ function updateChatHeaderStatus() {
     el.style.color = "var(--accent)";
   } else {
     const topicLabel = TOPIC_LABELS[activeRoom?.topic] || "Open";
-    el.textContent = `${formatDuration(chatSeconds)} · ${topicLabel}`;
+    let ambientSuffix = "";
+    if (activeAmbientSound !== "NONE" && AMBIENT_SOUNDS[activeAmbientSound]) {
+      const short = AMBIENT_SOUNDS[activeAmbientSound].shortLabel;
+      ambientSuffix = isAmbientMutedLocally ? ` · ${short} (muted)` : ` · ${short}`;
+    }
+    el.textContent = `${formatDuration(chatSeconds)} · ${topicLabel}${ambientSuffix}`;
     el.style.color = "";
+  }
+}
+
+function syncAmbientControls() {
+  const btn = document.getElementById("ambientMuteBtn");
+  const waveIcon = document.getElementById("iconAmbientWave");
+  const mutedIcon = document.getElementById("iconAmbientMuted");
+  const isActive = activeAmbientSound !== "NONE";
+  btn.classList.toggle("hidden", !isActive);
+  btn.classList.toggle("muted-local", isAmbientMutedLocally);
+  waveIcon.classList.toggle("hidden", isAmbientMutedLocally);
+  mutedIcon.classList.toggle("hidden", !isAmbientMutedLocally);
+
+  const trayDot = document.getElementById("trayAmbientLiveDot");
+  const traySub = document.getElementById("trayAmbientSubtitle");
+  const trayAct = document.getElementById("trayAmbientAction");
+  if (trayDot && traySub && trayAct) {
+    trayDot.classList.toggle("hidden", !isActive);
+    traySub.textContent = isActive
+      ? `Playing ${AMBIENT_SOUNDS[activeAmbientSound].title} together`
+      : "Sync monsoon rain, night train, or vinyl";
+    trayAct.textContent = isActive ? AMBIENT_SOUNDS[activeAmbientSound].shortLabel : "Tune";
+  }
+}
+
+function syncSketchIndicators() {
+  document.getElementById("plusSketchDot")?.classList.toggle("hidden", !peerSketchOpen);
+  document.getElementById("traySketchLiveDot")?.classList.toggle("hidden", !peerSketchOpen);
+  const traySub = document.getElementById("traySketchSubtitle");
+  if (traySub) {
+    traySub.textContent = peerSketchOpen
+      ? "Stranger has the napkin open now"
+      : "Draw together live on shared paper";
+  }
+  const sheetDot = document.getElementById("sketchpadPeerDot");
+  const sheetStatus = document.getElementById("sketchpadStatusText");
+  if (sheetDot && sheetStatus) {
+    sheetDot.classList.toggle("connected", peerSketchOpen);
+    sheetStatus.textContent = peerSketchCursor
+      ? "Stranger is sketching live…"
+      : peerSketchOpen
+      ? "Stranger has the napkin open"
+      : "Strokes sync live as you draw";
   }
 }
 
@@ -1336,44 +2442,335 @@ function renderSearchFilterTags() {
   summaryEl.textContent = `${regionLabel}  ·  ${langLabel}  ·  ${topicLabel}`;
 }
 
+function buildPendingBlindCardNode(session) {
+  const card = document.createElement("div");
+  card.className = "ritual-card";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const tag = document.createElement("span");
+  tag.className = "ritual-tag";
+  tag.textContent = "BLIND CARD · SEALED";
+  const stateTag = document.createElement("span");
+  stateTag.className = "mono-note";
+  stateTag.textContent = session.mySealed ? "1/2 READY" : "YOUR TURN";
+  head.append(tag, stateTag);
+
+  const prompt = document.createElement("h4");
+  prompt.className = "ritual-serif-prompt";
+  prompt.textContent = session.prompt;
+
+  const div = document.createElement("div");
+  div.className = "ritual-divider";
+
+  const desc = document.createElement("small");
+  desc.className = "muted";
+  if (session.mySealed) {
+    desc.textContent =
+      "Your answer is cryptographically sealed. Waiting for stranger to submit theirs so both reveal together…";
+    card.append(head, prompt, div, desc);
+  } else {
+    desc.textContent =
+      "Stranger has sealed their answer. Neither side is visible until you write yours.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ritual-action-btn";
+    btn.textContent = "Write secret answer & reveal both";
+    btn.onclick = () => openBlindCardSheet(session.cardId);
+    card.append(head, prompt, div, desc, btn);
+  }
+  return card;
+}
+
+function buildRevealedBlindCardNode(rawJson) {
+  let payload;
+  try {
+    payload = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!payload?.prompt) return null;
+
+  const card = document.createElement("div");
+  card.className = "ritual-card revealed";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const tag = document.createElement("span");
+  tag.className = "ritual-tag live";
+  tag.textContent = "BLIND CARD · REVEALED";
+  const dot = document.createElement("span");
+  dot.className = "status-dot connected";
+  head.append(tag, dot);
+
+  const prompt = document.createElement("h4");
+  prompt.className = "ritual-serif-prompt";
+  prompt.textContent = payload.prompt;
+
+  const div = document.createElement("div");
+  div.className = "ritual-divider";
+
+  const dual = document.createElement("div");
+  dual.className = "ritual-dual-block";
+
+  const mineBox = document.createElement("div");
+  mineBox.className = "ritual-answer-quote";
+  const mineWho = document.createElement("span");
+  mineWho.className = "ritual-answer-who";
+  mineWho.textContent = "YOU";
+  const mineBody = document.createElement("div");
+  mineBody.className = "ritual-answer-body";
+  mineBody.textContent = payload.mine || "";
+  mineBox.append(mineWho, mineBody);
+
+  const theirBox = document.createElement("div");
+  theirBox.className = "ritual-answer-quote stranger";
+  const theirWho = document.createElement("span");
+  theirWho.className = "ritual-answer-who";
+  theirWho.textContent = "STRANGER";
+  const theirBody = document.createElement("div");
+  theirBody.className = "ritual-answer-body";
+  theirBody.textContent = payload.theirs || "";
+  theirBox.append(theirWho, theirBody);
+
+  dual.append(mineBox, theirBox);
+  card.append(head, prompt, div, dual);
+  return card;
+}
+
+function buildPendingCapsuleNode(session) {
+  const card = document.createElement("div");
+  card.className = "ritual-card";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const tag = document.createElement("span");
+  tag.className = "ritual-tag";
+  tag.textContent = "TRUST CAPSULE · LOCKED";
+  const stateTag = document.createElement("span");
+  stateTag.className = "mono-note";
+  stateTag.textContent = session.mySealed ? "KEY 1/2" : "MUTUAL LOCK";
+  head.append(tag, stateTag);
+
+  const title = document.createElement("h4");
+  title.className = "ritual-serif-prompt";
+  title.textContent = session.label;
+
+  const div = document.createElement("div");
+  div.className = "ritual-divider";
+
+  const desc = document.createElement("small");
+  desc.className = "muted";
+  if (session.mySealed) {
+    desc.textContent =
+      "Your capsule key is held safely on your browser. It opens only if the stranger also taps Unlock.";
+    card.append(head, title, div, desc);
+  } else {
+    desc.textContent =
+      "Stranger sealed a private note inside this capsule. It stays encrypted unless both of you unlock together.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ritual-action-btn";
+    btn.textContent = "Unlock together";
+    btn.onclick = () => openTrustCapsuleModal(session.capsuleId);
+    card.append(head, title, div, desc, btn);
+  }
+  return card;
+}
+
+function buildUnlockedCapsuleNode(rawJson) {
+  let payload;
+  try {
+    payload = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!payload?.label) return null;
+
+  const card = document.createElement("div");
+  card.className = "ritual-card revealed";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const tag = document.createElement("span");
+  tag.className = "ritual-tag live";
+  tag.textContent = "TRUST CAPSULE · UNLOCKED";
+  const dot = document.createElement("span");
+  dot.className = "status-dot connected";
+  head.append(tag, dot);
+
+  const title = document.createElement("h4");
+  title.className = "ritual-serif-prompt";
+  title.textContent = payload.label;
+
+  const div1 = document.createElement("div");
+  div1.className = "ritual-divider";
+
+  const theirRow = document.createElement("div");
+  theirRow.className = "capsule-keepsake-row";
+  const theirCol = document.createElement("div");
+  const theirWho = document.createElement("span");
+  theirWho.className = "ritual-answer-who";
+  theirWho.style.color = "var(--accent)";
+  theirWho.textContent = "STRANGER'S KEEPSAKE";
+  const theirVal = document.createElement("div");
+  theirVal.className = "ritual-answer-body";
+  theirVal.textContent = payload.theirs || "";
+  theirCol.append(theirWho, theirVal);
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "outline-btn-sm";
+  copyBtn.textContent = "Copy";
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(payload.theirs || "");
+      showToast("Keepsake copied");
+    } catch {
+      showToast(payload.theirs || "Copied");
+    }
+  };
+  theirRow.append(theirCol, copyBtn);
+
+  card.append(head, title, div1, theirRow);
+
+  if (payload.mine) {
+    const div2 = document.createElement("div");
+    div2.className = "ritual-divider";
+    const mineCol = document.createElement("div");
+    const mineWho = document.createElement("span");
+    mineWho.className = "ritual-answer-who";
+    mineWho.textContent = "YOUR KEEPSAKE";
+    const mineVal = document.createElement("small");
+    mineVal.className = "block-muted";
+    mineVal.textContent = payload.mine;
+    mineCol.append(mineWho, mineVal);
+    card.append(div2, mineCol);
+  }
+  return card;
+}
+
+function buildPinnedNapkinNode(rawJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  const strokes = Array.isArray(parsed?.strokes) ? parsed.strokes : [];
+  if (strokes.length === 0) return null;
+
+  const box = document.createElement("div");
+  box.className = "pinned-napkin-card";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const label = document.createElement("span");
+  label.className = "mono-note";
+  label.textContent = "SHARED NAPKIN SKETCH";
+  const count = document.createElement("small");
+  count.className = "muted";
+  count.textContent = `${strokes.length} strokes`;
+  head.append(label, count);
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "pinned-napkin-canvas";
+  canvas.width = 640;
+  canvas.height = 480;
+  drawNormalizedStrokesToCanvas(canvas, strokes, null);
+
+  box.append(head, canvas);
+  return box;
+}
+
+function buildMessageDomNode(msg) {
+  if (msg.kind === "BLIND_CARD") {
+    const node = buildRevealedBlindCardNode(msg.text);
+    if (node) return node;
+  } else if (msg.kind === "TRUST_CAPSULE") {
+    const node = buildUnlockedCapsuleNode(msg.text);
+    if (node) return node;
+  } else if (msg.kind === "NAPKIN_SKETCH") {
+    const node = buildPinnedNapkinNode(msg.text);
+    if (node) return node;
+  }
+
+  const row = document.createElement("div");
+  row.className = `msg-row ${msg.isMine ? "mine" : "theirs"}`;
+  if (msg.kind === "REACTION") {
+    const span = document.createElement("span");
+    span.className = "msg-reaction";
+    span.textContent = msg.text;
+    row.appendChild(span);
+  } else if (msg.kind === "ICEBREAKER" || msg.kind === "GAME_PROMPT") {
+    const quote = document.createElement("div");
+    quote.className = "msg-quote";
+    const tag = document.createElement("small");
+    tag.textContent = msg.kind === "ICEBREAKER" ? "Prompt" : "Game";
+    const body = document.createElement("div");
+    body.textContent = msg.text;
+    quote.append(tag, body);
+    row.appendChild(quote);
+  } else {
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+    bubble.textContent = msg.text;
+    row.appendChild(bubble);
+  }
+  return row;
+}
+
 function renderMessageNodes(container, messages, includeIntroBanner) {
   container.replaceChildren();
   if (includeIntroBanner) {
     const sys = document.createElement("div");
     sys.className = "sys-note";
-    sys.textContent = "You're connected anonymously. Tap + for a starter question.";
+    sys.textContent =
+      "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.";
     container.appendChild(sys);
   }
   for (const msg of messages) {
-    const row = document.createElement("div");
-    row.className = `msg-row ${msg.isMine ? "mine" : "theirs"}`;
-    if (msg.kind === "REACTION") {
-      const span = document.createElement("span");
-      span.className = "msg-reaction";
-      span.textContent = msg.text;
-      row.appendChild(span);
-    } else if (msg.kind === "ICEBREAKER" || msg.kind === "GAME_PROMPT") {
-      const quote = document.createElement("div");
-      quote.className = "msg-quote";
-      const tag = document.createElement("small");
-      tag.textContent = msg.kind === "ICEBREAKER" ? "Prompt" : "Game";
-      const body = document.createElement("div");
-      body.textContent = msg.text;
-      quote.append(tag, body);
-      row.appendChild(quote);
-    } else {
-      const bubble = document.createElement("div");
-      bubble.className = "msg-bubble";
-      bubble.textContent = msg.text;
-      row.appendChild(bubble);
-    }
-    container.appendChild(row);
+    container.appendChild(buildMessageDomNode(msg));
   }
 }
 
 function renderChatMessages() {
   const list = document.getElementById("messagesList");
-  renderMessageNodes(list, activeMessages, true);
+  list.replaceChildren();
+
+  const sys = document.createElement("div");
+  sys.className = "sys-note";
+  sys.textContent =
+    "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.";
+  list.appendChild(sys);
+
+  // Merge live messages + unrevealed blind cards + locked trust capsules chronologically
+  const timeline = [];
+  for (const m of activeMessages) {
+    timeline.push({ ts: m.ts || 0, kind: "MSG", data: m });
+  }
+  for (const bc of activeBlindCards) {
+    if (!bc.archived && !(bc.myAnswerPlain && bc.peerAnswerPlain)) {
+      timeline.push({ ts: bc.ts || 0, kind: "PENDING_BC", data: bc });
+    }
+  }
+  for (const cap of activeTrustCapsules) {
+    if (!cap.archived && !(cap.myNotePlain && cap.peerNotePlain)) {
+      timeline.push({ ts: cap.ts || 0, kind: "PENDING_CAP", data: cap });
+    }
+  }
+  timeline.sort((a, b) => a.ts - b.ts);
+
+  for (const item of timeline) {
+    if (item.kind === "MSG") {
+      list.appendChild(buildMessageDomNode(item.data));
+    } else if (item.kind === "PENDING_BC") {
+      list.appendChild(buildPendingBlindCardNode(item.data));
+    } else if (item.kind === "PENDING_CAP") {
+      list.appendChild(buildPendingCapsuleNode(item.data));
+    }
+  }
+
   if (isStrangerTyping) {
     const row = document.createElement("div");
     row.className = "msg-row theirs";
@@ -1398,6 +2795,45 @@ function renderMiniGameBanner() {
   document.getElementById("gameBannerTitle").textContent = game.title.toUpperCase();
   document.getElementById("gameBannerPrompt").textContent = game.prompts[idx];
   banner.classList.remove("hidden");
+}
+
+function renderAmbientModal() {
+  const list = document.getElementById("ambientOptionsList");
+  list.replaceChildren();
+  for (const key of ["RAIN", "TRAIN", "VINYL", "NONE"]) {
+    const meta = AMBIENT_SOUNDS[key];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hairline-item";
+
+    const left = document.createElement("div");
+    const title = document.createElement("strong");
+    title.className = "row-title";
+    if (activeAmbientSound === key) title.style.color = "var(--accent)";
+    title.textContent = meta.title;
+    const sub = document.createElement("small");
+    sub.className = "block-muted";
+    sub.textContent = meta.subtitle;
+    left.append(title, sub);
+
+    const right = document.createElement("span");
+    right.className = "mono-accent";
+    if (activeAmbientSound === key) {
+      right.style.color = "var(--live)";
+      right.textContent = "LIVE";
+    } else {
+      right.textContent = "Tune";
+    }
+
+    btn.append(left, right);
+    btn.onclick = () => selectAmbientSound(key);
+    list.appendChild(btn);
+  }
+
+  const muteBtn = document.getElementById("ambientLocalMuteBtn");
+  const showMute = activeAmbientSound !== "NONE";
+  muteBtn.classList.toggle("hidden", !showMute);
+  muteBtn.textContent = isAmbientMutedLocally ? "Unmute on my browser" : "Mute on my browser only";
 }
 
 async function refreshVaultCounts() {
@@ -1445,7 +2881,8 @@ function renderVaultList() {
     title.textContent = "No saved conversations yet";
     const desc = document.createElement("small");
     desc.className = "muted";
-    desc.textContent = "Past chats appear here automatically so you can revisit messages or copy Return Codes.";
+    desc.textContent =
+      "Past chats, revealed blind cards, unlocked capsules, and pinned sketches appear here automatically.";
     empty.append(title, desc);
     listPane.appendChild(empty);
     return;
@@ -1562,9 +2999,19 @@ function syncLobbyControls() {
   } else {
     recentSec.classList.add("hidden");
   }
+
+  renderLiveNapkinCanvas();
+  if (activeRoom) renderChatMessages();
+  if (activeVaultSession) openVaultDetail(activeVaultSession);
 }
 
 function renderIcebreakerModal() {
+  const inChat = Boolean(activeRoom);
+  document.getElementById("ritualsTraySection").classList.toggle("hidden", !inChat);
+  document.getElementById("closeIcebreakerModalBtn").classList.toggle("hidden", inChat);
+  syncSketchIndicators();
+  syncAmbientControls();
+
   const packChips = document.getElementById("packChips");
   const list = document.getElementById("promptCardsList");
   packChips.replaceChildren();
@@ -1662,7 +3109,7 @@ function renderReportReasons() {
 }
 
 // ============================================================================
-// 7. EVENT LISTENERS & SUBTLE BACKDROP CANVAS
+// 9. EVENT LISTENERS & SUBTLE BACKDROP CANVAS
 // ============================================================================
 document.getElementById("brandHomeBtn").onclick = () => {
   if (activeTicketId) cancelSearch();
@@ -1785,6 +3232,8 @@ document.getElementById("toggleReactionsBtn").onclick = () => {
   document.getElementById("reactionStrip").classList.toggle("hidden");
 };
 
+document.getElementById("ambientMuteBtn").onclick = () => toggleLocalAmbientMute();
+
 document.getElementById("messageInput").addEventListener("input", (e) => {
   const val = e.target.value;
   const warn = detectPii(val);
@@ -1855,7 +3304,7 @@ document.getElementById("endedReconnectBtn").onclick = () => {
 };
 document.getElementById("endedHomeBtn").onclick = () => switchView("viewHome");
 
-// Icebreaker sheet
+// [+] Ritual Tray & Icebreaker sheet
 document.getElementById("openIcebreakersLobbyBtn").onclick = () => {
   renderIcebreakerModal();
   document.getElementById("icebreakerModal").classList.remove("hidden");
@@ -1866,16 +3315,95 @@ document.getElementById("chatIcebreakerBtn").onclick = () => {
 };
 document.getElementById("closeIcebreakerModalBtn").onclick = () =>
   document.getElementById("icebreakerModal").classList.add("hidden");
+document.getElementById("closeTrayTopBtn").onclick = () =>
+  document.getElementById("icebreakerModal").classList.add("hidden");
 
-document.querySelectorAll(".modal-header .tab-btn").forEach((btn) => {
+document.querySelectorAll("#icebreakerModal .tab-btn").forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll(".modal-header .tab-btn").forEach((b) => b.classList.remove("selected"));
+    document.querySelectorAll("#icebreakerModal .tab-btn").forEach((b) => b.classList.remove("selected"));
     btn.classList.add("selected");
     const isGames = btn.dataset.tab === "games";
     document.getElementById("icebreakersTabPane").classList.toggle("hidden", isGames);
     document.getElementById("gamesTabPane").classList.toggle("hidden", !isGames);
   };
 });
+
+// Shared Rituals Modal Listeners
+document.getElementById("openBlindCardBtn").onclick = () => openBlindCardSheet(null);
+document.getElementById("closeBlindCardModalBtn").onclick = () => {
+  respondingBlindCardId = null;
+  document.getElementById("blindCardModal").classList.add("hidden");
+};
+document.getElementById("shuffleBlindPromptBtn").onclick = () => {
+  blindPromptCursor = (blindPromptCursor + 1) % BLIND_CARD_PROMPTS.length;
+  document.getElementById("blindPromptInput").value = BLIND_CARD_PROMPTS[blindPromptCursor];
+};
+document.getElementById("submitBlindCardBtn").onclick = () => submitBlindCard();
+
+document.getElementById("openTrustCapsuleBtn").onclick = () => openTrustCapsuleModal(null);
+document.getElementById("closeTrustCapsuleModalBtn").onclick = () => {
+  unlockingCapsuleId = null;
+  document.getElementById("trustCapsuleModal").classList.add("hidden");
+};
+document.querySelectorAll("#capsuleLabelPresets .topic-tile").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#capsuleLabelPresets .topic-tile").forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
+    document.getElementById("capsuleLabelInput").value = btn.dataset.label;
+  };
+});
+document.getElementById("submitTrustCapsuleBtn").onclick = () => submitTrustCapsule();
+
+document.getElementById("openSketchpadBtn").onclick = () => openSketchpadModal();
+document.getElementById("closeSketchpadModalBtn").onclick = () => closeSketchpadModal();
+
+document.querySelectorAll(".ink-swatch-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".ink-swatch-btn").forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
+    selectedSketchInk = btn.dataset.ink || "INK";
+  };
+});
+document.querySelectorAll(".nib-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".nib-btn").forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
+    selectedSketchWidth = btn.dataset.nib || "FINE";
+  };
+});
+document.getElementById("sketchClearBtn").onclick = () => {
+  sketchStrokes = [];
+  peerSketchCursor = null;
+  renderLiveNapkinCanvas();
+  publishRoomEncrypted({ type: "SKETCH_CLEAR", senderId: prefs.anonId });
+};
+document.getElementById("sketchPinBtn").onclick = async () => {
+  if (!activeRoom) return;
+  if (sketchStrokes.length === 0) {
+    showToast("Sketch something on the napkin first");
+    return;
+  }
+  const encoded = JSON.stringify({
+    sketchId: `sk_${Date.now()}_${randomHex(6)}`,
+    strokes: sketchStrokes.map((s) => ({
+      c: s.color,
+      w: s.width,
+      p: s.points,
+    })),
+  });
+  await sendChatMessage(encoded, "NAPKIN_SKETCH");
+  sketchStrokes = [];
+  peerSketchCursor = null;
+  renderLiveNapkinCanvas();
+  publishRoomEncrypted({ type: "SKETCH_CLEAR", senderId: prefs.anonId });
+  closeSketchpadModal();
+  showToast("Napkin sketch pinned to chat & saved");
+};
+
+document.getElementById("openAmbientBtn").onclick = () => openAmbientModal();
+document.getElementById("closeAmbientModalBtn").onclick = () =>
+  document.getElementById("ambientModal").classList.add("hidden");
+document.getElementById("ambientLocalMuteBtn").onclick = () => toggleLocalAmbientMute();
 
 // Report sheet
 document.getElementById("reportChatBtn").onclick = () => {
@@ -1975,6 +3503,7 @@ function startWallpaperCanvas() {
 }
 
 // Boot immediately with ZERO signup & ZERO API prompts
+bindNapkinSketchEvents();
 syncLobbyControls();
 startWallpaperCanvas();
 initRelay();

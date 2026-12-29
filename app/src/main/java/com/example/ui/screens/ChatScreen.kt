@@ -41,7 +41,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -67,21 +69,48 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AmbientSound
+import com.example.data.BlindCardSession
 import com.example.data.ChatMessage
 import com.example.data.ChatTopic
 import com.example.data.MessageKind
 import com.example.data.MiniGame
+import com.example.data.RitualPayloadCodec
 import com.example.data.StrangersContent
+import com.example.data.TrustCapsuleSession
 import com.example.data.WallpaperId
 import com.example.viewmodel.StrangersUiState
 import com.example.viewmodel.formatDuration
+
+private sealed interface ChatTimelineEntry {
+    val key: String
+    val createdAtMillis: Long
+
+    data class MessageEntry(val message: ChatMessage) : ChatTimelineEntry {
+        override val key: String =
+            message.id.ifBlank { "${message.senderId}_${message.createdAtMillis}" }
+        override val createdAtMillis: Long = message.createdAtMillis
+    }
+
+    data class PendingBlindEntry(val session: BlindCardSession) : ChatTimelineEntry {
+        override val key: String = "pending_bc_${session.cardId}"
+        override val createdAtMillis: Long = session.createdAtMillis
+    }
+
+    data class PendingCapsuleEntry(val session: TrustCapsuleSession) : ChatTimelineEntry {
+        override val key: String = "pending_cap_${session.capsuleId}"
+        override val createdAtMillis: Long = session.createdAtMillis
+    }
+}
 
 @Composable
 fun ChatScreen(
@@ -91,6 +120,10 @@ fun ChatScreen(
     onSend: () -> Unit,
     onSendReaction: (String) -> Unit,
     onOpenIcebreakers: () -> Unit,
+    onAnswerBlindCard: (String) -> Unit,
+    onUnlockCapsule: (String) -> Unit,
+    onToggleAmbientMute: () -> Unit,
+    onCopiedFeedback: () -> Unit,
     onNextGamePrompt: () -> Unit,
     onCloseGame: () -> Unit,
     onOpenReport: () -> Unit,
@@ -99,13 +132,26 @@ fun ChatScreen(
 ) {
     BackHandler(onBack = onLeaveChat)
 
+    val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val room = state.activeRoom
     val activeGame = MiniGame.fromRaw(room?.activeGame)
     var showReactionBar by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.messages.size, state.isStrangerTyping) {
-        val target = (state.messages.size + if (state.isStrangerTyping) 1 else 0)
+    val timelineEntries = remember(state.messages, state.blindCards, state.trustCapsules) {
+        buildList {
+            state.messages.forEach { add(ChatTimelineEntry.MessageEntry(it)) }
+            state.blindCards.filter { !it.isRevealed }.forEach {
+                add(ChatTimelineEntry.PendingBlindEntry(it))
+            }
+            state.trustCapsules.filter { !it.isUnlocked }.forEach {
+                add(ChatTimelineEntry.PendingCapsuleEntry(it))
+            }
+        }.sortedBy { it.createdAtMillis }
+    }
+
+    LaunchedEffect(timelineEntries.size, state.isStrangerTyping) {
+        val target = (timelineEntries.size + if (state.isStrangerTyping) 1 else 0)
         if (target >= 0) {
             listState.animateScrollToItem(target)
         }
@@ -172,14 +218,41 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            val ambientTag = if (state.activeAmbientSound != AmbientSound.NONE) {
+                                if (state.isAmbientMutedLocally) " · ${state.activeAmbientSound.shortLabel} (muted)"
+                                else " · ${state.activeAmbientSound.shortLabel}"
+                            } else ""
                             Text(
                                 text = if (state.isStrangerTyping)
                                     "typing…"
                                 else
-                                    "${formatDuration(state.chatSeconds)} · ${ChatTopic.fromRaw(room?.topic).label}",
+                                    "${formatDuration(state.chatSeconds)} · ${ChatTopic.fromRaw(room?.topic).label}$ambientTag",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (state.isStrangerTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+
+                        if (state.activeAmbientSound != AmbientSound.NONE) {
+                            IconButton(
+                                onClick = onToggleAmbientMute,
+                                modifier = Modifier.testTag("chat_ambient_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isAmbientMutedLocally)
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    else
+                                        Icons.Outlined.GraphicEq,
+                                    contentDescription = if (state.isAmbientMutedLocally)
+                                        "Unmute room soundscape"
+                                    else
+                                        "Mute room soundscape",
+                                    tint = if (state.isAmbientMutedLocally)
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    else
+                                        MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         IconButton(
@@ -209,7 +282,7 @@ fun ChatScreen(
                 }
             }
 
-            // --- Pinned Game Prompt Strip (Clean Editorial Quote Style) ---
+            // --- Pinned Game Prompt Strip ---
             AnimatedVisibility(
                 visible = activeGame != MiniGame.NONE,
                 enter = expandVertically() + fadeIn(),
@@ -264,7 +337,7 @@ fun ChatScreen(
                 }
             }
 
-            // --- Conversation Stream ---
+            // --- Conversation & Shared Ritual Stream ---
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -275,7 +348,7 @@ fun ChatScreen(
             ) {
                 item(key = "connected_note") {
                     Text(
-                        text = "You're connected anonymously. Tap + for a starter question.",
+                        text = "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -286,13 +359,34 @@ fun ChatScreen(
                 }
 
                 items(
-                    items = state.messages,
-                    key = { it.id.ifBlank { "${it.senderId}_${it.text}_${it.createdAtMillis}" } }
-                ) { message ->
-                    ChatBubble(
-                        message = message,
-                        isMine = message.isMine || message.senderId == currentUserId
-                    )
+                    items = timelineEntries,
+                    key = { it.key }
+                ) { entry ->
+                    when (entry) {
+                        is ChatTimelineEntry.MessageEntry -> {
+                            ChatBubble(
+                                message = entry.message,
+                                isMine = entry.message.isMine || entry.message.senderId == currentUserId,
+                                isDarkTheme = state.darkMode,
+                                onCopyNote = { note ->
+                                    clipboard.setText(AnnotatedString(note))
+                                    onCopiedFeedback()
+                                }
+                            )
+                        }
+                        is ChatTimelineEntry.PendingBlindEntry -> {
+                            PendingBlindCardView(
+                                session = entry.session,
+                                onAnswerClick = { onAnswerBlindCard(entry.session.cardId) }
+                            )
+                        }
+                        is ChatTimelineEntry.PendingCapsuleEntry -> {
+                            PendingTrustCapsuleView(
+                                session = entry.session,
+                                onUnlockClick = { onUnlockCapsule(entry.session.capsuleId) }
+                            )
+                        }
+                    }
                 }
 
                 if (state.isStrangerTyping) {
@@ -302,7 +396,7 @@ fun ChatScreen(
                 }
             }
 
-            // --- Optional Toggleable Quick Reactions (No Permanent Pill Clutter) ---
+            // --- Optional Toggleable Quick Reactions ---
             AnimatedVisibility(visible = showReactionBar) {
                 Column(
                     modifier = Modifier
@@ -363,16 +457,28 @@ fun ChatScreen(
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        IconButton(
-                            onClick = onOpenIcebreakers,
-                            modifier = Modifier.testTag("chat_icebreaker_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Conversation starters and games",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
+                        Box {
+                            IconButton(
+                                onClick = onOpenIcebreakers,
+                                modifier = Modifier.testTag("chat_icebreaker_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Shared rituals, questions, and games",
+                                    tint = if (state.peerSketchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            if (state.peerSketchOpen) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 10.dp, end = 10.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondary)
+                                )
+                            }
                         }
 
                         IconButton(
@@ -437,10 +543,43 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessage, isMine: Boolean) {
+fun ChatBubble(
+    message: ChatMessage,
+    isMine: Boolean,
+    isDarkTheme: Boolean,
+    onCopyNote: (String) -> Unit,
+) {
     val kind = MessageKind.fromRaw(message.kind)
-    val arrangement = if (isMine) Arrangement.End else Arrangement.Start
 
+    when (kind) {
+        MessageKind.BLIND_CARD -> {
+            val payload = remember(message.text) { RitualPayloadCodec.decodeBlindCard(message.text) }
+            if (payload != null) {
+                RevealedBlindCardView(payload = payload)
+                return
+            }
+        }
+
+        MessageKind.TRUST_CAPSULE -> {
+            val payload = remember(message.text) { RitualPayloadCodec.decodeTrustCapsule(message.text) }
+            if (payload != null) {
+                UnlockedTrustCapsuleView(payload = payload, onCopyNote = onCopyNote)
+                return
+            }
+        }
+
+        MessageKind.NAPKIN_SKETCH -> {
+            val strokes = remember(message.text) { RitualPayloadCodec.decodeNapkinSketch(message.text) }
+            if (strokes.isNotEmpty()) {
+                NapkinSketchCardView(strokes = strokes, isDarkTheme = isDarkTheme)
+                return
+            }
+        }
+
+        else -> Unit
+    }
+
+    val arrangement = if (isMine) Arrangement.End else Arrangement.Start
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = arrangement
@@ -455,7 +594,6 @@ private fun ChatBubble(message: ChatMessage, isMine: Boolean) {
             }
 
             MessageKind.ICEBREAKER, MessageKind.GAME_PROMPT -> {
-                // Editorial left-rule quote card instead of generic AI badge
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(10.dp),

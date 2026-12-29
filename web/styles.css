@@ -1184,3 +1184,330 @@ textarea {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   white-space: nowrap;
 }
+
+/* --- Shared Rituals: Tray, Blind Cards, Trust Capsules & Napkin Sketchpad --- */
+.plus-tray-btn {
+  position: relative;
+}
+
+.plus-live-dot {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+}
+
+.ambient-active-btn {
+  color: var(--live);
+}
+
+.ambient-active-btn.muted-local {
+  color: var(--text-muted);
+}
+
+.serif-sheet-title {
+  margin: 0;
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  font-size: 1.65rem;
+  line-height: 1.15;
+}
+
+.ritual-item {
+  padding: 13px 15px;
+}
+
+.ritual-item-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ritual-svg {
+  color: var(--text);
+}
+
+.ritual-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.compact-link {
+  min-height: 36px;
+  padding: 4px 0;
+  font-size: 0.8rem;
+}
+
+.clean-text-input {
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--bg);
+  font-size: 16px;
+  outline: none;
+}
+
+.clean-text-input:focus {
+  border-color: var(--accent);
+}
+
+.readonly-prompt-box {
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--outline-subtle);
+  font-size: 0.96rem;
+  font-weight: 500;
+}
+
+.center-cta {
+  justify-content: center;
+  text-align: center;
+}
+
+/* Inline Editorial Keepsake & Ritual Cards in Chat / Vault */
+.ritual-card {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ritual-card.revealed {
+  border-color: var(--outline-subtle);
+}
+
+.ritual-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ritual-tag {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.ritual-tag.live {
+  color: var(--live);
+}
+
+.ritual-serif-prompt {
+  margin: 0;
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  font-size: 1.42rem;
+  line-height: 1.22;
+  color: var(--text);
+}
+
+.ritual-divider {
+  height: 1px;
+  width: 100%;
+  background: var(--outline-subtle);
+}
+
+.ritual-dual-block {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ritual-answer-quote {
+  padding-left: 11px;
+  border-left: 2px solid var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ritual-answer-quote.stranger {
+  border-left-color: var(--accent);
+}
+
+.ritual-answer-who {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ritual-answer-quote.stranger .ritual-answer-who {
+  color: var(--accent);
+}
+
+.ritual-answer-body {
+  font-size: 0.93rem;
+  font-weight: 500;
+  color: var(--text);
+  word-wrap: break-word;
+}
+
+.ritual-action-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ritual-action-btn:active {
+  background: var(--accent-soft);
+}
+
+.capsule-keepsake-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Napkin Sketchpad Sheet & Pinned Sketch Card */
+.sketch-sheet {
+  max-height: 92dvh;
+}
+
+.napkin-frame {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  border: 1px solid var(--outline);
+  background: #201E1B;
+  overflow: hidden;
+  touch-action: none;
+}
+
+:root[data-theme="light"] .napkin-frame {
+  background: #F6F1E7;
+}
+
+#napkinCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.sketch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ink-group,
+.nib-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ink-swatch-btn {
+  width: 48px;
+  height: 48px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.swatch-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--outline);
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.ink-swatch-btn.selected .swatch-dot {
+  transform: scale(1.2);
+  border: 2px solid var(--accent);
+}
+
+.swatch-ink {
+  background: #F3EFEA;
+}
+
+:root[data-theme="light"] .swatch-ink {
+  background: #1B1917;
+}
+
+.swatch-terracotta {
+  background: #E26D4B;
+}
+
+.swatch-sage {
+  background: #4CA980;
+}
+
+.nib-btn {
+  min-width: 60px;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nib-btn.selected {
+  border-color: var(--text);
+  background: var(--surface-high);
+  font-weight: 600;
+}
+
+.sketch-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1.45fr;
+  gap: 10px;
+}
+
+.pinned-napkin-card {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--outline-subtle);
+  background: #201E1B;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme="light"] .pinned-napkin-card {
+  background: #F6F1E7;
+}
+
+.pinned-napkin-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+}

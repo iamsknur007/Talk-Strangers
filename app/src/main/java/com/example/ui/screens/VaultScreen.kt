@@ -86,6 +86,7 @@ fun VaultScreen(
         VaultSessionDetailView(
             session = activeSession,
             messages = state.selectedVaultMessages,
+            isDarkTheme = state.darkMode,
             onBack = { onSelectSession(null) },
             onDelete = { onDeleteSession(activeSession.roomId) },
             onReconnect = { onReconnectWithCode(activeSession.returnCode) },
@@ -313,6 +314,7 @@ private fun VaultSessionsListView(
 private fun VaultSessionDetailView(
     session: SavedChatSummary,
     messages: List<ChatMessage>,
+    isDarkTheme: Boolean,
     onBack: () -> Unit,
     onDelete: () -> Unit,
     onReconnect: () -> Unit,
@@ -394,34 +396,15 @@ private fun VaultSessionDetailView(
                     .fillMaxWidth()
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    val kind = MessageKind.fromRaw(msg.kind)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (msg.isMine) Arrangement.End else Arrangement.Start
-                    ) {
-                        if (kind == MessageKind.REACTION) {
-                            Text(text = msg.text, fontSize = 30.sp)
-                        } else {
-                            Surface(
-                                color = if (msg.isMine) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
-                                border = if (msg.isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(
-                                    topStart = 14.dp,
-                                    topEnd = 14.dp,
-                                    bottomStart = if (msg.isMine) 14.dp else 3.dp,
-                                    bottomEnd = if (msg.isMine) 3.dp else 14.dp
-                                ),
-                                modifier = Modifier.widthIn(max = 296.dp)
-                            ) {
-                                Text(
-                                    text = msg.text,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                                    color = if (msg.isMine) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
-                            }
+                    ChatBubble(
+                        message = msg,
+                        isMine = msg.isMine,
+                        isDarkTheme = isDarkTheme,
+                        onCopyNote = { note ->
+                            clipboard.setText(AnnotatedString(note))
+                            onCopiedFeedback()
                         }
-                    }
+                    )
                 }
             }
 

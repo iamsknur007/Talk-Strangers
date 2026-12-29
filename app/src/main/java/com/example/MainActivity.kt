@@ -54,14 +54,18 @@ import com.example.data.ChatTopic
 import com.example.data.PreferencesStore
 import com.example.data.vault.ChatVaultRepository
 import com.example.data.vault.TalkStrangesDatabase
+import com.example.ui.screens.AmbientSoundscapeSheet
+import com.example.ui.screens.BlindCardComposerSheet
 import com.example.ui.screens.ChatEndedScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IcebreakerAndGamesSheet
+import com.example.ui.screens.NapkinSketchpadSheet
 import com.example.ui.screens.ReconnectScreen
 import com.example.ui.screens.ReportAndBlockDialog
 import com.example.ui.screens.SearchingScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TrustCapsuleSheet
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.TwoStrangersTheme
 import com.example.viewmodel.AppDestination
@@ -261,6 +265,12 @@ private fun TalkStrangesApp() {
                             onSend = { vm.sendMessage() },
                             onSendReaction = vm::sendReaction,
                             onOpenIcebreakers = vm::openIcebreakerSheet,
+                            onAnswerBlindCard = { cardId -> vm.openBlindCardComposer(cardId) },
+                            onUnlockCapsule = { capId -> vm.openTrustCapsuleSheet(capId) },
+                            onToggleAmbientMute = vm::toggleLocalAmbientMute,
+                            onCopiedFeedback = {
+                                scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
+                            },
                             onNextGamePrompt = vm::nextGamePrompt,
                             onCloseGame = vm::closeMiniGame,
                             onOpenReport = vm::openReportDialog,
@@ -301,7 +311,7 @@ private fun TalkStrangesApp() {
                                 vm.openReconnect()
                             },
                             onCopiedFeedback = {
-                                scope.launch { snackbarHostState.showSnackbar("Code copied") }
+                                scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
                             }
                         )
 
@@ -323,6 +333,9 @@ private fun TalkStrangesApp() {
 
         if (state.showIcebreakerSheet) {
             IcebreakerAndGamesSheet(
+                inLiveChat = state.destination == AppDestination.CHAT,
+                peerSketchOpen = state.peerSketchOpen,
+                activeAmbientSound = state.activeAmbientSound,
                 onDismiss = vm::closeIcebreakerSheet,
                 onSendIcebreaker = {
                     vm.closeIcebreakerSheet()
@@ -340,7 +353,57 @@ private fun TalkStrangesApp() {
                         vm.selectTopic(ChatTopic.GAMES)
                         vm.startSearch()
                     }
-                }
+                },
+                onOpenBlindCard = { vm.openBlindCardComposer(null) },
+                onOpenSketchpad = vm::openSketchpadSheet,
+                onOpenAmbient = vm::openAmbientSheet,
+                onOpenTrustCapsule = { vm.openTrustCapsuleSheet(null) }
+            )
+        }
+
+        if (state.showBlindCardSheet) {
+            val responding = state.respondingBlindCardId?.let { id ->
+                state.blindCards.firstOrNull { it.cardId == id }
+            }
+            BlindCardComposerSheet(
+                respondingSession = responding,
+                onDismiss = vm::closeBlindCardSheet,
+                onSubmit = vm::submitBlindCardAnswer
+            )
+        }
+
+        if (state.showTrustCapsuleSheet) {
+            val unlocking = state.unlockingCapsuleId?.let { id ->
+                state.trustCapsules.firstOrNull { it.capsuleId == id }
+            }
+            TrustCapsuleSheet(
+                unlockingSession = unlocking,
+                onDismiss = vm::closeTrustCapsuleSheet,
+                onSubmit = vm::submitTrustCapsule
+            )
+        }
+
+        if (state.showSketchpadSheet) {
+            NapkinSketchpadSheet(
+                strokes = state.sketchStrokes,
+                peerSketchOpen = state.peerSketchOpen,
+                peerCursor = state.peerSketchCursor,
+                isDarkTheme = state.darkMode,
+                myAnonId = state.myAnonId,
+                onDismiss = vm::closeSketchpadSheet,
+                onEmitStroke = vm::emitLocalSketchStroke,
+                onClear = vm::clearSketchpad,
+                onPinToChat = vm::pinSketchToChat
+            )
+        }
+
+        if (state.showAmbientSheet) {
+            AmbientSoundscapeSheet(
+                activeSound = state.activeAmbientSound,
+                isLocallyMuted = state.isAmbientMutedLocally,
+                onDismiss = vm::closeAmbientSheet,
+                onSelectSound = vm::selectAmbientSound,
+                onToggleMute = vm::toggleLocalAmbientMute
             )
         }
 

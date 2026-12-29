@@ -1,7 +1,9 @@
 package com.example.data
 
-import java.security.SecureRandom
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
 
 enum class Region(val label: String, val shortLabel: String) {
     BANGLADESH("Bangladesh", "BD"),
@@ -73,8 +75,39 @@ enum class MiniGame(val title: String, val subtitle: String, val emoji: String) 
     }
 }
 
+enum class AmbientSound(val title: String, val subtitle: String, val shortLabel: String) {
+    NONE("Silence", "Turn off shared room audio", "Off"),
+    RAIN("Monsoon Rain", "Steady late-night rain on tin & leaves", "Rain"),
+    TRAIN("Midnight Train", "Sleeping-car hum & gentle track rhythm", "Train"),
+    VINYL("Vinyl Warmth", "Soft room tone & warm dust crackle", "Vinyl");
+
+    companion object {
+        fun fromRaw(raw: String?): AmbientSound =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class SketchColor {
+    INK, TERRACOTTA, SAGE;
+
+    companion object {
+        fun fromRaw(raw: String?): SketchColor =
+            entries.firstOrNull { it.name == raw } ?: INK
+    }
+}
+
+enum class SketchWidth {
+    FINE, BOLD;
+
+    companion object {
+        fun fromRaw(raw: String?): SketchWidth =
+            entries.firstOrNull { it.name == raw } ?: FINE
+    }
+}
+
 enum class MessageKind {
-    TEXT, ICEBREAKER, GAME_PROMPT, SYSTEM, REACTION;
+    TEXT, ICEBREAKER, GAME_PROMPT, SYSTEM, REACTION,
+    BLIND_CARD, TRUST_CAPSULE, NAPKIN_SKETCH;
 
     companion object {
         fun fromRaw(raw: String?): MessageKind =
@@ -93,6 +126,184 @@ enum class ReportReason(val label: String) {
     companion object {
         fun fromRaw(raw: String?): ReportReason =
             entries.firstOrNull { it.name == raw } ?: OTHER
+    }
+}
+
+data class SketchStroke(
+    val id: String,
+    val authorId: String = "",
+    val color: SketchColor = SketchColor.INK,
+    val width: SketchWidth = SketchWidth.FINE,
+    val points: List<Int> = emptyList(), // Normalized [x0, y0, x1, y1, ...] in 0..1000 (4:3 canvas)
+)
+
+data class PeerSketchCursor(
+    val x: Int,
+    val y: Int,
+    val color: SketchColor,
+    val updatedAtMillis: Long,
+)
+
+data class BlindCardSession(
+    val cardId: String,
+    val prompt: String,
+    val initiatedByMe: Boolean,
+    val createdAtMillis: Long,
+    val myAnswerPlain: String? = null,
+    val mySealedEnvelope: String? = null,
+    val myRevealKeyBase64: String? = null,
+    val peerSealedEnvelope: String? = null,
+    val peerRevealKeyBase64: String? = null,
+    val peerAnswerPlain: String? = null,
+    val isArchivedToVault: Boolean = false,
+) {
+    val isRevealed: Boolean
+        get() = !myAnswerPlain.isNullOrBlank() && !peerAnswerPlain.isNullOrBlank()
+
+    val hasMyCommit: Boolean
+        get() = !mySealedEnvelope.isNullOrBlank()
+
+    val hasPeerCommit: Boolean
+        get() = !peerSealedEnvelope.isNullOrBlank()
+}
+
+data class RevealedBlindCardPayload(
+    val cardId: String,
+    val prompt: String,
+    val mine: String,
+    val theirs: String,
+)
+
+data class TrustCapsuleSession(
+    val capsuleId: String,
+    val label: String,
+    val initiatedByMe: Boolean,
+    val createdAtMillis: Long,
+    val myNotePlain: String? = null,
+    val mySealedEnvelope: String? = null,
+    val myRevealKeyBase64: String? = null,
+    val peerSealedEnvelope: String? = null,
+    val peerRevealKeyBase64: String? = null,
+    val peerNotePlain: String? = null,
+    val isArchivedToVault: Boolean = false,
+) {
+    val isUnlocked: Boolean
+        get() = !myNotePlain.isNullOrBlank() && !peerNotePlain.isNullOrBlank()
+
+    val hasMyUnlock: Boolean
+        get() = !mySealedEnvelope.isNullOrBlank()
+
+    val hasPeerUnlock: Boolean
+        get() = !peerSealedEnvelope.isNullOrBlank()
+}
+
+data class UnlockedCapsulePayload(
+    val capsuleId: String,
+    val label: String,
+    val mine: String,
+    val theirs: String,
+)
+
+object RitualPayloadCodec {
+    fun encodeBlindCard(payload: RevealedBlindCardPayload): String =
+        JSONObject().apply {
+            put("cardId", payload.cardId)
+            put("prompt", payload.prompt)
+            put("mine", payload.mine)
+            put("theirs", payload.theirs)
+        }.toString()
+
+    fun decodeBlindCard(raw: String): RevealedBlindCardPayload? = runCatching {
+        val j = JSONObject(raw)
+        val prompt = j.optString("prompt")
+        if (prompt.isBlank()) return null
+        RevealedBlindCardPayload(
+            cardId = j.optString("cardId"),
+            prompt = prompt,
+            mine = j.optString("mine"),
+            theirs = j.optString("theirs")
+        )
+    }.getOrNull()
+
+    fun encodeTrustCapsule(payload: UnlockedCapsulePayload): String =
+        JSONObject().apply {
+            put("capsuleId", payload.capsuleId)
+            put("label", payload.label)
+            put("mine", payload.mine)
+            put("theirs", payload.theirs)
+        }.toString()
+
+    fun decodeTrustCapsule(raw: String): UnlockedCapsulePayload? = runCatching {
+        val j = JSONObject(raw)
+        val label = j.optString("label")
+        if (label.isBlank()) return null
+        UnlockedCapsulePayload(
+            capsuleId = j.optString("capsuleId"),
+            label = label,
+            mine = j.optString("mine"),
+            theirs = j.optString("theirs")
+        )
+    }.getOrNull()
+
+    fun encodeNapkinSketch(sketchId: String, strokes: List<SketchStroke>): String {
+        val arr = JSONArray()
+        strokes.forEach { st ->
+            if (st.points.size >= 2) {
+                val ptsArr = JSONArray()
+                st.points.forEach { ptsArr.put(it) }
+                arr.put(
+                    JSONObject().apply {
+                        put("c", st.color.name)
+                        put("w", st.width.name)
+                        put("p", ptsArr)
+                    }
+                )
+            }
+        }
+        return JSONObject().apply {
+            put("sketchId", sketchId)
+            put("strokes", arr)
+        }.toString()
+    }
+
+    fun decodeNapkinSketch(raw: String): List<SketchStroke> = runCatching {
+        val j = JSONObject(raw)
+        val arr = j.optJSONArray("strokes") ?: return emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val ptsArr = item.optJSONArray("p") ?: continue
+                val pts = ArrayList<Int>(ptsArr.length())
+                for (k in 0 until ptsArr.length()) {
+                    pts.add(ptsArr.optInt(k, 0).coerceIn(0, 1000))
+                }
+                if (pts.size >= 2) {
+                    add(
+                        SketchStroke(
+                            id = "saved_$i",
+                            color = SketchColor.fromRaw(item.optString("c")),
+                            width = SketchWidth.fromRaw(item.optString("w")),
+                            points = pts
+                        )
+                    )
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun humanPreviewFor(kindRaw: String, text: String): String {
+        return when (MessageKind.fromRaw(kindRaw)) {
+            MessageKind.BLIND_CARD -> {
+                val decoded = decodeBlindCard(text)
+                if (decoded != null) "Blind Card · ${decoded.prompt}" else "Revealed Blind Answer Card"
+            }
+            MessageKind.TRUST_CAPSULE -> {
+                val decoded = decodeTrustCapsule(text)
+                if (decoded != null) "Trust Capsule · ${decoded.label}" else "Unlocked Trust Capsule"
+            }
+            MessageKind.NAPKIN_SKETCH -> "Shared Napkin Sketch"
+            else -> text
+        }
     }
 }
 
@@ -176,6 +387,14 @@ object CodeGenerator {
 
     fun messageId(): String = "msg_${System.currentTimeMillis()}_${randomHex(6)}"
 
+    fun blindCardId(): String = "bc_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun capsuleId(): String = "cap_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun strokeId(): String = "st_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun sketchId(): String = "sk_${System.currentTimeMillis()}_${randomHex(6)}"
+
     fun generateRoomKeyBase64(): String {
         val bytes = ByteArray(32)
         rng.nextBytes(bytes)
@@ -222,6 +441,24 @@ object StrangersContent {
         "Messages are encrypted locally in your device's Secure SQL Vault.",
         "Someone else is also staring at their ceiling right now.",
         "Be kind, stay anonymous, never share personal details."
+    )
+
+    val blindCardPrompts = listOf(
+        "What's something you pretend not to care about, but actually do?",
+        "Honest first impression of our vibe in three words?",
+        "এমন একটা কথা যা আজ কাউকে বলতে ইচ্ছে করছে কিন্তু বলা হয়নি?",
+        "What song or memory matches your exact mood tonight?",
+        "What's a quiet dream you haven't told your friends yet?",
+        "রাত ২টায় একা হাঁটতে বের হলে কোথায় যেতে চাইবে?",
+        "What truth did it take you too long to accept?",
+        "If tonight had a movie title, what would you call it?"
+    )
+
+    val capsuleLabelPresets = listOf(
+        "Midnight keepsake",
+        "Song for tonight",
+        "Social handle",
+        "Parting note"
     )
 
     val icebreakerPacks: Map<String, List<String>> = mapOf(
