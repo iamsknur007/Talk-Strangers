@@ -16,14 +16,15 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=12")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=15")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=12${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=15${window.location.hash}`);
   }
 })();
 
 const TOPIC_PREFIX = "talkstranges/v2";
 const LOBBY_TOPIC = `${TOPIC_PREFIX}/lobby`;
+const GROUP_DIR_TOPIC = `${TOPIC_PREFIX}/groups/directory`;
 const STORAGE_PREFS_KEY = "talk_stranges_prefs_v2";
 const VAULT_DB_NAME = "talk_stranges_secure_vault_v1";
 const BROKERS = [
@@ -31,6 +32,60 @@ const BROKERS = [
   "wss://broker.hivemq.com:8884/mqtt",
   "wss://test.mosquitto.org:8081/mqtt",
 ];
+
+const MEMBER_COLOR_NAMES = ["Coral", "Sage", "Amber", "Teal", "Rose", "Indigo", "Olive", "Mauve"];
+const MEMBER_ANIMALS = [
+  "Owl",
+  "Fox",
+  "Finch",
+  "Moth",
+  "Heron",
+  "Lynx",
+  "Otter",
+  "Sparrow",
+  "Firefly",
+  "Crane",
+  "Badger",
+  "Raven",
+];
+
+const DEFAULT_GROUP_TITLES = {
+  ANY: "Midnight Strangers Circle",
+  NIGHT_OWL: "Late Night Owls",
+  CHAI_TALK: "Roadside Tong & Chai",
+  ADVICE: "Honest Midnight Advice",
+  GAMES: "Late Night Games Circle",
+  MUSIC: "Shared Listening Lounge",
+};
+
+function fnv1aHash32(str) {
+  let h = 0x811c9dc5;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function colorIndexForAnonId(anonId) {
+  return fnv1aHash32(anonId) % 8;
+}
+
+function autoAliasForAnonId(anonId) {
+  const h = fnv1aHash32(anonId);
+  const cIdx = h % 8;
+  const aIdx = Math.floor(h / 8) % MEMBER_ANIMALS.length;
+  return `${MEMBER_COLOR_NAMES[cIdx]} ${MEMBER_ANIMALS[aIdx]}`;
+}
+
+function sanitizeNickname(raw) {
+  return String(raw || "")
+    .replace(/[\u0000-\u001F\u007F@]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 22);
+}
 
 const TOPIC_LABELS = {
   ANY: "Open",
@@ -1400,10 +1455,17 @@ class SecureWebVault {
 
   async ensureSession(room) {
     const db = await this.openDb();
-    const enc = await this.encryptField("Connected · Say hi!");
+    const initialText = room.isGroup
+      ? `Joined circle · ${room.title || "Group Circle"}`
+      : "Connected · Say hi!";
+    const enc = await this.encryptField(initialText);
     const record = {
       roomId: room.id,
       returnCode: room.reconnectCode,
+      isGroup: Boolean(room.isGroup),
+      groupTitle: String(room.title || ""),
+      maxMembers: Number(room.maxMembers || 2),
+      peakMembers: Number(room.peakMembers || (room.isGroup ? Math.max(1, room.members?.size || 1) : 2)),
       region: room.region,
       language: room.language,
       topic: room.topic,
@@ -1432,10 +1494,13 @@ class SecureWebVault {
               id: String(msg.replyTo.id || ""),
               text: String(msg.replyTo.text || "").slice(0, 180),
               senderId: String(msg.replyTo.senderId || ""),
+              senderAlias: String(msg.replyTo.senderAlias || ""),
             })
           )
         : null;
-    const readablePreview = humanPreviewFor(msg.kind, msg.text).slice(0, 140);
+    const prefix =
+      room.isGroup && !msg.isMine && msg.senderAlias ? `${msg.senderAlias}: ` : "";
+    const readablePreview = `${prefix}${humanPreviewFor(msg.kind, msg.text)}`.slice(0, 140);
     const prevEnc = await this.encryptField(readablePreview);
     await new Promise((resolve, reject) => {
       const tx = db.transaction(["messages", "sessions"], "readwrite");
@@ -1443,6 +1508,13 @@ class SecureWebVault {
         id: msg.id,
         roomId: room.id,
         senderId: msg.senderId,
+        senderAlias: String(msg.senderAlias || ""),
+        senderColorIndex: Number(
+          Number.isFinite(msg.senderColorIndex)
+            ? msg.senderColorIndex
+            : colorIndexForAnonId(msg.senderId)
+        ),
+        mentions: Array.isArray(msg.mentions) ? msg.mentions.slice(0, 12) : [],
         isMine: Boolean(msg.isMine),
         kind: msg.kind,
         encryptedBody: bodyEnc.ct,
@@ -1457,11 +1529,21 @@ class SecureWebVault {
         const base = getReq.result || {
           roomId: room.id,
           returnCode: room.reconnectCode,
+          isGroup: Boolean(room.isGroup),
+          groupTitle: String(room.title || ""),
+          maxMembers: Number(room.maxMembers || 2),
+          peakMembers: Number(room.peakMembers || 1),
           region: room.region,
           language: room.language,
           topic: room.topic,
           startedAt: room.createdAt,
         };
+        base.isGroup = Boolean(room.isGroup || base.isGroup);
+        base.groupTitle = String(room.title || base.groupTitle || "");
+        base.peakMembers = Math.max(
+          Number(base.peakMembers || 1),
+          Number(room.peakMembers || (room.members ? room.members.size : 1))
+        );
         base.updatedAt = msg.ts;
         base.durationSeconds = durationSeconds;
         base.messageCount = totalCount;
@@ -1474,7 +1556,7 @@ class SecureWebVault {
     });
   }
 
-  async updateSessionEnd(roomId, durationSeconds, messageCount, lastText, lastKind = "TEXT") {
+  async updateSessionEnd(roomId, durationSeconds, messageCount, lastText, lastKind = "TEXT", peakMembers = null) {
     const db = await this.openDb();
     const cleanPreview = humanPreviewFor(lastKind, lastText) || "Session ended";
     const prevEnc = await this.encryptField(cleanPreview.slice(0, 140));
@@ -1488,6 +1570,9 @@ class SecureWebVault {
           rec.updatedAt = Date.now();
           rec.durationSeconds = durationSeconds;
           rec.messageCount = messageCount;
+          if (peakMembers !== null) {
+            rec.peakMembers = Math.max(Number(rec.peakMembers || 1), Number(peakMembers));
+          }
           rec.encryptedPreview = prevEnc.ct;
           rec.previewIv = prevEnc.iv;
           store.put(rec);
@@ -1511,6 +1596,9 @@ class SecureWebVault {
     for (const item of raw) {
       out.push({
         ...item,
+        isGroup: Boolean(item.isGroup),
+        groupTitle: String(item.groupTitle || ""),
+        peakMembers: Number(item.peakMembers || (item.isGroup ? 1 : 2)),
         preview: await this.decryptField(item.encryptedPreview, item.previewIv),
       });
     }
@@ -1539,6 +1627,7 @@ class SecureWebVault {
               id: String(parsed.id || ""),
               text: String(parsed.text),
               senderId: String(parsed.senderId || ""),
+              senderAlias: String(parsed.senderAlias || ""),
             };
           }
         } catch {}
@@ -1547,6 +1636,13 @@ class SecureWebVault {
         id: m.id,
         roomId: m.roomId,
         senderId: m.senderId,
+        senderAlias: String(m.senderAlias || ""),
+        senderColorIndex: Number(
+          Number.isFinite(m.senderColorIndex)
+            ? m.senderColorIndex
+            : colorIndexForAnonId(m.senderId)
+        ),
+        mentions: Array.isArray(m.mentions) ? m.mentions : [],
         isMine: m.isMine,
         kind: m.kind,
         ts: m.ts,
@@ -1947,12 +2043,31 @@ let selectedReportReason = "HARASSMENT";
 // Reply, Instagram-Style Seen Receipts, Web Notifications & Notification Sounds State
 const BASE_DOCUMENT_TITLE =
   document.title || "TalkStrangers — Free Anonymous 1-on-1 Stranger Chat & Shared Music Room";
-let activeReplyTarget = null; // { id, text, senderId, isMine }
+let activeReplyTarget = null; // { id, text, senderId, senderAlias, isMine }
 let peerLastSeenTs = 0;
 let peerLastSeenMsgId = "";
 let peerSeenAtMs = 0;
 let myLastAckedIncomingTs = 0;
+let lastGroupSeenEmitMs = 0;
 let unreadBackgroundCount = 0;
+
+// Group Strangers Circles State
+const publicGroupsDirectory = new Map(); // roomId -> GroupSummary
+let directoryPruneTimer = null;
+let pendingGroupJoin = null; // { reqId, mode, roomId, groupCode, hostId, retryTimer, timeoutTimer }
+let quickJoinScanTimer = null;
+let groupHeartbeatTimer = null;
+let activeHostedCodeTopic = null;
+let acceptedJoinReqCache = new Map(); // reqId -> timestamp
+let groupSeenByPeer = new Map(); // peerId -> { alias, seenUpToTs, seenAt }
+let groupTypingPeers = new Map(); // peerId -> { alias, expiresAt }
+let groupMusicListeners = new Set(); // peerIds actively joined to shared listening
+let createGroupFormState = {
+  isPublic: true,
+  maxMembers: 8,
+  topic: "ANY",
+};
+let reportOverridePeer = null; // { peerId, alias } when reporting from Group Members sheet
 
 class WebNotificationSoundEngine {
   constructor() {
@@ -2230,14 +2345,38 @@ function syncNotificationUiControls() {
   }
 }
 
+function myGroupAlias() {
+  return sanitizeNickname(prefs.nickname) || autoAliasForAnonId(prefs.anonId);
+}
+
+function myGroupColorIndex() {
+  return colorIndexForAnonId(prefs.anonId);
+}
+
+function resolveGroupSenderAlias(senderId, fallbackAlias = "") {
+  if (!senderId) return fallbackAlias || "Stranger";
+  if (senderId === prefs.anonId) return myGroupAlias();
+  if (activeRoom?.isGroup && activeRoom.members?.has(senderId)) {
+    return activeRoom.members.get(senderId).alias || fallbackAlias || autoAliasForAnonId(senderId);
+  }
+  return fallbackAlias || (activeRoom?.isGroup ? autoAliasForAnonId(senderId) : "Stranger");
+}
+
 function setReplyTarget(msg) {
-  if (!msg || !activeRoom) return;
+  if (!msg || !activeRoom || msg.kind === "SYSTEM") return;
   const snippet = humanPreviewFor(msg.kind, msg.text).replace(/\s+/g, " ").trim().slice(0, 160);
   if (!snippet) return;
+  const sId = msg.senderId || (msg.isMine ? prefs.anonId : activeRoom.peerId || "peer");
+  const sAlias = activeRoom.isGroup
+    ? resolveGroupSenderAlias(sId, msg.senderAlias)
+    : msg.isMine
+    ? "You"
+    : "Stranger";
   activeReplyTarget = {
     id: msg.id,
     text: snippet,
-    senderId: msg.senderId || (msg.isMine ? prefs.anonId : activeRoom.peerId || "peer"),
+    senderId: sId,
+    senderAlias: sAlias,
     isMine: Boolean(msg.isMine),
   };
   renderReplyComposerBar();
@@ -2260,9 +2399,13 @@ function renderReplyComposerBar() {
   const authorEl = document.getElementById("replyPreviewAuthor");
   const snippetEl = document.getElementById("replyPreviewSnippet");
   if (authorEl) {
-    authorEl.textContent = activeReplyTarget.isMine
-      ? "Replying to yourself"
-      : "Replying to Stranger";
+    if (activeReplyTarget.isMine) {
+      authorEl.textContent = "Replying to yourself";
+    } else if (activeRoom?.isGroup && activeReplyTarget.senderAlias) {
+      authorEl.textContent = `Replying to ${activeReplyTarget.senderAlias}`;
+    } else {
+      authorEl.textContent = "Replying to Stranger";
+    }
   }
   if (snippetEl) {
     snippetEl.textContent = activeReplyTarget.text;
@@ -2289,16 +2432,36 @@ async function emitSeenForLatestIncomingIfVisible() {
   if (!isChatActivelyViewed()) return;
   let latestIncoming = null;
   for (let i = activeMessages.length - 1; i >= 0; i--) {
-    if (!activeMessages[i].isMine) {
-      latestIncoming = activeMessages[i];
+    const candidate = activeMessages[i];
+    if (!candidate.isMine && candidate.kind !== "SYSTEM") {
+      latestIncoming = candidate;
       break;
     }
   }
   if (!latestIncoming) return;
   const ts = Number(latestIncoming.ts || 0);
   if (ts <= myLastAckedIncomingTs) return;
-  myLastAckedIncomingTs = ts;
 
+  if (activeRoom?.isGroup) {
+    const now = Date.now();
+    if (now - lastGroupSeenEmitMs < 1100) {
+      setTimeout(() => emitSeenForLatestIncomingIfVisible(), 1150 - (now - lastGroupSeenEmitMs));
+      return;
+    }
+    lastGroupSeenEmitMs = now;
+    myLastAckedIncomingTs = ts;
+    await publishRoomEncrypted({
+      type: "GROUP_SEEN",
+      senderId: prefs.anonId,
+      senderAlias: myGroupAlias(),
+      messageId: latestIncoming.id,
+      seenUpToTs: ts,
+      seenAt: now,
+    });
+    return;
+  }
+
+  myLastAckedIncomingTs = ts;
   await publishRoomEncrypted({
     type: "MSG_SEEN",
     senderId: prefs.anonId,
@@ -2318,12 +2481,20 @@ function formatInstagramSeenLabel(seenAtMs) {
   return `Seen ${hrs}h ago`;
 }
 
+function formatGroupSeenLabel(seenPeersList) {
+  if (!Array.isArray(seenPeersList) || seenPeersList.length === 0) return "Sent";
+  if (seenPeersList.length === 1) return `Seen by ${seenPeersList[0]}`;
+  if (seenPeersList.length === 2) return `Seen by ${seenPeersList[0]}, ${seenPeersList[1]}`;
+  return `Seen by ${seenPeersList[0]}, ${seenPeersList[1]} +${seenPeersList.length - 2}`;
+}
+
 function loadPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_PREFS_KEY) || "{}");
     const anonId = raw.anonId || `anon_${randomHex(16)}`;
     const loaded = {
       anonId,
+      nickname: sanitizeNickname(raw.nickname || ""),
       darkMode: raw.darkMode !== false,
       region: raw.region || "BANGLADESH",
       language: raw.language || "BOTH",
@@ -2341,6 +2512,7 @@ function loadPrefs() {
   } catch {
     return {
       anonId: `anon_${randomHex(16)}`,
+      nickname: "",
       darkMode: true,
       region: "BANGLADESH",
       language: "BOTH",
@@ -2396,6 +2568,11 @@ function resetRitualsMemory() {
   peerLastSeenMsgId = "";
   peerSeenAtMs = 0;
   myLastAckedIncomingTs = 0;
+  lastGroupSeenEmitMs = 0;
+  groupSeenByPeer.clear();
+  groupTypingPeers.clear();
+  groupMusicListeners.clear();
+  hideMentionSuggestions();
   renderReplyComposerBar();
   resetSharedMusicState();
   ambientAudio.update("NONE", false, false);
@@ -2412,6 +2589,8 @@ function closeAllRitualSheets() {
   document.getElementById("sketchpadModal")?.classList.add("hidden");
   document.getElementById("ambientModal")?.classList.add("hidden");
   document.getElementById("musicDeckModal")?.classList.add("hidden");
+  document.getElementById("createGroupModal")?.classList.add("hidden");
+  document.getElementById("groupMembersModal")?.classList.add("hidden");
 }
 
 function randomReturnCode() {
@@ -2471,6 +2650,7 @@ function switchView(viewId) {
 
   const isPrimaryTab =
     viewId === "viewHome" ||
+    viewId === "viewGroups" ||
     viewId === "viewReconnect" ||
     viewId === "viewSettings" ||
     (viewId === "viewVault" && !activeVaultSession);
@@ -2482,6 +2662,10 @@ function switchView(viewId) {
     btn.classList.toggle("active", btn.dataset.nav === viewId);
   });
 
+  if (viewId === "viewGroups") {
+    renderGroupsHub();
+  }
+
   if (viewId === "viewChat") {
     resetUnreadTabBadge();
     emitSeenForLatestIncomingIfVisible();
@@ -2489,7 +2673,7 @@ function switchView(viewId) {
 }
 
 // ============================================================================
-// 6. LIVE RELAY BOOTSTRAP & PROTOCOL HANDLERS
+// 6. LIVE RELAY BOOTSTRAP & PROTOCOL HANDLERS (1-ON-1 + GROUP CIRCLES)
 // ============================================================================
 function inboxTopic() {
   return `${TOPIC_PREFIX}/inbox/${prefs.anonId}`;
@@ -2499,10 +2683,23 @@ function roomTopic(roomId) {
   return `${TOPIC_PREFIX}/room/${roomId}`;
 }
 
+function groupRoomTopic(roomId) {
+  return `${TOPIC_PREFIX}/groom/${roomId}`;
+}
+
+function groupCodeTopic(code) {
+  return `${TOPIC_PREFIX}/groupcode/${code}`;
+}
+
+function activeRoomTopic(room = activeRoom) {
+  if (!room) return "";
+  return room.isGroup ? groupRoomTopic(room.id) : roomTopic(room.id);
+}
+
 async function publishRoomEncrypted(plainObj) {
   if (!activeRoom) return false;
   const env = await encryptRoomPacket(activeRoom.roomKey, plainObj);
-  return mqtt.publish(roomTopic(activeRoom.id), env);
+  return mqtt.publish(activeRoomTopic(activeRoom), env);
 }
 
 function initRelay() {
@@ -2515,10 +2712,17 @@ function initRelay() {
       const text = document.getElementById("relayStatusText");
       dot.classList.toggle("connected", connected);
       text.textContent = connected ? "Live" : "Connecting";
+      if (connected) {
+        maybeHandleUrlGroupDeepLink();
+      }
     }
   );
   mqtt.connect();
   mqtt.subscribe(inboxTopic());
+  mqtt.subscribe(GROUP_DIR_TOPIC);
+
+  clearInterval(directoryPruneTimer);
+  directoryPruneTimer = setInterval(() => pruneStaleGroupDirectory(), 3000);
 }
 
 function startLobbySearch() {
@@ -2617,9 +2821,23 @@ function startReconnectMatch(rawCode, note) {
   beaconTimer = setInterval(broadcast, 1600);
 }
 
+function cancelPendingGroupJoin() {
+  clearTimeout(quickJoinScanTimer);
+  quickJoinScanTimer = null;
+  if (pendingGroupJoin) {
+    clearInterval(pendingGroupJoin.retryTimer);
+    clearTimeout(pendingGroupJoin.timeoutTimer);
+    if (pendingGroupJoin.seekTopic) {
+      mqtt?.unsubscribe(pendingGroupJoin.seekTopic);
+    }
+    pendingGroupJoin = null;
+  }
+}
+
 function cancelSearch() {
   clearInterval(beaconTimer);
   clearInterval(clockInterval);
+  cancelPendingGroupJoin();
   activeTicketId = null;
   seekReconnectCode = null;
   pendingProposal = null;
@@ -2630,29 +2848,74 @@ function cancelSearch() {
   }
 }
 
+function stopGroupHostingAndTimers(room, notifyDirectoryClose = false) {
+  clearInterval(groupHeartbeatTimer);
+  groupHeartbeatTimer = null;
+  if (activeHostedCodeTopic) {
+    mqtt?.unsubscribe(activeHostedCodeTopic);
+    activeHostedCodeTopic = null;
+  }
+  if (notifyDirectoryClose && room?.isGroup && room.isPublic && room.hostId === prefs.anonId && (room.members?.size || 1) <= 1) {
+    mqtt?.publish(
+      GROUP_DIR_TOPIC,
+      JSON.stringify({
+        type: "GROUP_BEACON_CLOSE",
+        roomId: room.id,
+        hostId: prefs.anonId,
+      })
+    );
+    publicGroupsDirectory.delete(room.id);
+    renderPublicGroupsDirectory();
+  }
+}
+
 function stopActiveSession(notifyLeave) {
   cancelSearch();
   resetRitualsMemory();
   if (activeRoom) {
     const r = activeRoom;
     activeRoom = null;
-    if (notifyLeave) {
-      encryptRoomPacket(r.roomKey, { type: "LEAVE", senderId: prefs.anonId }).then((env) => {
-        mqtt?.publish(roomTopic(r.id), env);
-      });
+    if (r.isGroup) {
+      stopGroupHostingAndTimers(r, notifyLeave);
+      if (notifyLeave) {
+        encryptRoomPacket(r.roomKey, {
+          type: "GROUP_LEAVE",
+          senderId: prefs.anonId,
+          alias: myGroupAlias(),
+          ts: Date.now(),
+        }).then((env) => {
+          mqtt?.publish(groupRoomTopic(r.id), env);
+        });
+      }
+      mqtt?.unsubscribe(groupRoomTopic(r.id));
+    } else {
+      if (notifyLeave) {
+        encryptRoomPacket(r.roomKey, { type: "LEAVE", senderId: prefs.anonId }).then((env) => {
+          mqtt?.publish(roomTopic(r.id), env);
+        });
+      }
+      mqtt?.unsubscribe(roomTopic(r.id));
     }
-    mqtt?.unsubscribe(roomTopic(r.id));
   }
 }
 
 async function handleRelayPacket(topic, payloadStr) {
-  if (topic === LOBBY_TOPIC && activeTicketId && !activeRoom && !seekReconnectCode) {
+  if (topic === GROUP_DIR_TOPIC) {
+    handleGroupDirectoryPacket(payloadStr);
+  } else if (
+    activeHostedCodeTopic &&
+    topic === activeHostedCodeTopic &&
+    activeRoom?.isGroup &&
+    activeRoom.hostId === prefs.anonId
+  ) {
+    handleGroupCodeSeekPacket(payloadStr);
+  } else if (topic === LOBBY_TOPIC && activeTicketId && !activeRoom && !seekReconnectCode) {
     handleLobbySeek(payloadStr);
   } else if (topic === activeReconnectTopic && activeTicketId && !activeRoom && seekReconnectCode) {
     handleReconnectSeek(payloadStr);
   } else if (topic === inboxTopic()) {
     handleInbox(payloadStr);
-  } else if (activeRoom && topic === roomTopic(activeRoom.id)) {
+  } else if (activeRoom && topic === activeRoomTopic(activeRoom)) {
     const pkt = await decryptRoomPacket(activeRoom.roomKey, payloadStr);
     if (pkt) handleDecryptedRoomPacket(pkt);
   }
@@ -2745,11 +3008,979 @@ function proposeMatch(peerId, peerTicket, returnCode, chosenTopic) {
   );
 }
 
+let urlGroupDeepLinkHandled = false;
+
+function maybeHandleUrlGroupDeepLink() {
+  if (urlGroupDeepLinkHandled) return;
+  try {
+    const url = new URL(window.location.href);
+    const rawCode = url.searchParams.get("group") || url.searchParams.get("circle");
+    if (!rawCode) return;
+    urlGroupDeepLinkHandled = true;
+    const clean = normalizeCode(rawCode);
+    url.searchParams.delete("group");
+    url.searchParams.delete("circle");
+    window.history.replaceState({}, "", url.pathname + (url.search ? url.search : "") + url.hash);
+    if (clean.length === 6 && !activeRoom) {
+      const input = document.getElementById("joinGroupCodeInput");
+      if (input) input.value = clean;
+      switchView("viewGroups");
+      setTimeout(() => startJoinGroupByCode(clean), 220);
+    }
+  } catch {}
+}
+
+function updateNavGroupsBadge() {
+  const navLbl = document.getElementById("navGroupsLabel");
+  if (!navLbl) return;
+  const count = publicGroupsDirectory.size;
+  navLbl.textContent = count > 0 ? `Groups (${count})` : "Groups";
+}
+
+function pruneStaleGroupDirectory() {
+  const now = Date.now();
+  let changed = false;
+  for (const [roomId, item] of publicGroupsDirectory.entries()) {
+    if (now - (item.lastSeenMs || 0) > 12000) {
+      publicGroupsDirectory.delete(roomId);
+      changed = true;
+    }
+  }
+  if (changed) {
+    updateNavGroupsBadge();
+    if (document.getElementById("viewGroups")?.classList.contains("active")) {
+      renderPublicGroupsDirectory();
+    }
+  }
+}
+
+function handleGroupDirectoryPacket(payloadStr) {
+  let data;
+  try {
+    data = JSON.parse(payloadStr);
+  } catch {
+    return;
+  }
+  if (!data || typeof data !== "object") return;
+  if (data.type === "GROUP_BEACON_CLOSE" && data.roomId) {
+    if (publicGroupsDirectory.delete(String(data.roomId))) {
+      updateNavGroupsBadge();
+      if (document.getElementById("viewGroups")?.classList.contains("active")) {
+        renderPublicGroupsDirectory();
+      }
+    }
+    return;
+  }
+  if (data.type !== "GROUP_BEACON" || !data.roomId || !data.groupCode || !data.hostId) return;
+  if (prefs.blockedIds.includes(data.hostId)) return;
+
+  const roomId = String(data.roomId);
+  const maxMembers = Math.max(3, Math.min(12, Number(data.maxMembers || 8)));
+  const memberCount = Math.max(1, Math.min(maxMembers, Number(data.memberCount || 1)));
+  publicGroupsDirectory.set(roomId, {
+    roomId,
+    groupCode: normalizeCode(data.groupCode),
+    title: String(data.title || "Midnight Circle").slice(0, 48),
+    region: String(data.region || "GLOBAL"),
+    language: String(data.language || "BOTH"),
+    topic: String(data.topic || "ANY"),
+    hostId: String(data.hostId),
+    hostAlias: sanitizeNickname(data.hostAlias) || autoAliasForAnonId(data.hostId),
+    maxMembers,
+    memberCount,
+    activeMusicTitle: String(data.activeMusicTitle || "").slice(0, 90),
+    activeGame: String(data.activeGame || "NONE"),
+    lastSeenMs: Date.now(),
+  });
+  updateNavGroupsBadge();
+  if (document.getElementById("viewGroups")?.classList.contains("active")) {
+    renderPublicGroupsDirectory();
+  }
+}
+
+function handleGroupCodeSeekPacket(payloadStr) {
+  if (!activeRoom?.isGroup || activeRoom.hostId !== prefs.anonId) return;
+  let data;
+  try {
+    data = JSON.parse(payloadStr);
+  } catch {
+    return;
+  }
+  if (data?.type !== "GROUP_CODE_SEEK" || !data.requesterId || !data.reqId) return;
+  handleGroupJoinRequestAsHost({
+    reqId: String(data.reqId),
+    roomId: activeRoom.id,
+    groupCode: activeRoom.reconnectCode,
+    requesterId: String(data.requesterId),
+    alias: String(data.alias || ""),
+    colorIndex: Number(data.colorIndex ?? colorIndexForAnonId(data.requesterId)),
+  });
+}
+
+function serializeGroupMembersForWire(room) {
+  const arr = [];
+  for (const m of room.members.values()) {
+    arr.push({
+      anonId: m.anonId,
+      alias: m.alias,
+      colorIndex: m.colorIndex,
+      joinedAtMs: m.joinedAtMs,
+      isHost: m.anonId === room.hostId,
+    });
+  }
+  return arr;
+}
+
+function handleGroupJoinRequestAsHost(req) {
+  if (!activeRoom?.isGroup || activeRoom.hostId !== prefs.anonId) return;
+  const requesterId = String(req.requesterId || "");
+  const reqId = String(req.reqId || "");
+  if (!requesterId || !reqId || requesterId === prefs.anonId) return;
+  if (req.roomId && req.roomId !== activeRoom.id) return;
+  if (req.groupCode && normalizeCode(req.groupCode) !== activeRoom.reconnectCode) return;
+
+  const targetInbox = `${TOPIC_PREFIX}/inbox/${requesterId}`;
+  if (activeRoom.bannedIds.has(requesterId) || prefs.blockedIds.includes(requesterId)) {
+    mqtt.publish(
+      targetInbox,
+      JSON.stringify({
+        type: "GROUP_JOIN_REJECT",
+        reqId,
+        roomId: activeRoom.id,
+        groupCode: activeRoom.reconnectCode,
+        reason: "BANNED",
+      })
+    );
+    return;
+  }
+
+  const alreadyMember = activeRoom.members.has(requesterId);
+  if (!alreadyMember && activeRoom.members.size >= activeRoom.maxMembers) {
+    mqtt.publish(
+      targetInbox,
+      JSON.stringify({
+        type: "GROUP_JOIN_REJECT",
+        reqId,
+        roomId: activeRoom.id,
+        groupCode: activeRoom.reconnectCode,
+        reason: "FULL",
+      })
+    );
+    return;
+  }
+
+  const now = Date.now();
+  for (const [k, ts] of acceptedJoinReqCache.entries()) {
+    if (now - ts > 30000) acceptedJoinReqCache.delete(k);
+  }
+  const existing = activeRoom.members.get(requesterId);
+  const cleanAlias = sanitizeNickname(req.alias) || autoAliasForAnonId(requesterId);
+  activeRoom.members.set(requesterId, {
+    anonId: requesterId,
+    alias: cleanAlias,
+    colorIndex: colorIndexForAnonId(requesterId),
+    joinedAtMs: existing ? existing.joinedAtMs : now,
+    lastHeartbeatMs: now,
+    isHost: false,
+  });
+  activeRoom.peakMembers = Math.max(Number(activeRoom.peakMembers || 1), activeRoom.members.size);
+  acceptedJoinReqCache.set(reqId, now);
+
+  const acceptPayload = {
+    type: "GROUP_JOIN_ACCEPT",
+    reqId,
+    roomId: activeRoom.id,
+    groupCode: activeRoom.reconnectCode,
+    title: activeRoom.title,
+    isPublic: Boolean(activeRoom.isPublic),
+    region: activeRoom.region,
+    language: activeRoom.language,
+    topic: activeRoom.topic,
+    maxMembers: activeRoom.maxMembers,
+    hostId: activeRoom.hostId,
+    roomKey: activeRoom.roomKey,
+    members: serializeGroupMembersForWire(activeRoom),
+    bannedIds: Array.from(activeRoom.bannedIds),
+    activeGame: activeRoom.activeGame || "NONE",
+    gamePromptIndex: Number(activeRoom.gamePromptIndex || 0),
+    activeAmbientSound,
+    sharedMusic: sharedMusic.activeTrack
+      ? {
+          track: sharedMusic.activeTrack,
+          isPlaying: sharedMusic.isPlaying,
+          positionSec: estimatedMusicPositionSec(),
+          updatedAtMs: now,
+        }
+      : null,
+  };
+  mqtt.publish(targetInbox, JSON.stringify(acceptPayload));
+  broadcastPublicGroupBeacon();
+  updateChatHeaderStatus();
+  if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+    renderGroupMembersModal();
+  }
+}
+
+function appendSystemGroupNote(text) {
+  if (!activeRoom?.isGroup || !text) return;
+  activeMessages.push({
+    id: `sys_${Date.now()}_${randomHex(4)}`,
+    roomId: activeRoom.id,
+    senderId: "system",
+    senderAlias: "System",
+    senderColorIndex: 0,
+    isMine: false,
+    text: String(text),
+    kind: "SYSTEM",
+    ts: Date.now(),
+    replyTo: null,
+  });
+  renderChatMessages();
+}
+
+function buildNewGroupRoomObject({
+  roomId,
+  groupCode,
+  title,
+  isPublic,
+  maxMembers,
+  topic,
+  region,
+  language,
+  hostId,
+  roomKey,
+  initialMembers = null,
+  bannedIds = [],
+  activeGame = "NONE",
+  gamePromptIndex = 0,
+  initialAmbientSound = "NONE",
+  initialSharedMusic = null,
+}) {
+  const now = Date.now();
+  const membersMap = new Map();
+  if (Array.isArray(initialMembers) && initialMembers.length > 0) {
+    for (const m of initialMembers) {
+      if (!m?.anonId) continue;
+      const id = String(m.anonId);
+      membersMap.set(id, {
+        anonId: id,
+        alias:
+          id === prefs.anonId
+            ? myGroupAlias()
+            : sanitizeNickname(m.alias) || autoAliasForAnonId(id),
+        colorIndex: colorIndexForAnonId(id),
+        joinedAtMs: Number(m.joinedAtMs || now),
+        lastHeartbeatMs: now,
+        isHost: id === hostId,
+      });
+    }
+  }
+  if (!membersMap.has(prefs.anonId)) {
+    membersMap.set(prefs.anonId, {
+      anonId: prefs.anonId,
+      alias: myGroupAlias(),
+      colorIndex: myGroupColorIndex(),
+      joinedAtMs: now,
+      lastHeartbeatMs: now,
+      isHost: hostId === prefs.anonId,
+    });
+  }
+  return {
+    id: roomId,
+    isGroup: true,
+    title: String(title || "Midnight Circle").slice(0, 48),
+    isPublic: Boolean(isPublic),
+    maxMembers: Math.max(3, Math.min(12, Number(maxMembers || 8))),
+    peakMembers: Math.max(1, membersMap.size),
+    hostId,
+    peerId: hostId,
+    region: region || prefs.region,
+    language: language || prefs.language,
+    topic: topic || prefs.topic,
+    reconnectCode: normalizeCode(groupCode) || randomReturnCode(),
+    roomKey,
+    activeGame: activeGame || "NONE",
+    gamePromptIndex: Number(gamePromptIndex || 0),
+    members: membersMap,
+    bannedIds: new Set(Array.isArray(bannedIds) ? bannedIds.map(String) : []),
+    mutedPeerIds: new Set(),
+    voteKicks: new Map(),
+    initialAmbientSound,
+    initialSharedMusic,
+    createdAt: now,
+  };
+}
+
+function createAndEnterGroupRoom({ title, isPublic = true, maxMembers = 8, topic = null } = {}) {
+  ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
+  stopActiveSession(false);
+  showError(null);
+
+  const chosenTopic = topic || prefs.topic || "ANY";
+  const cleanTitle =
+    String(title || "").trim().slice(0, 48) ||
+    DEFAULT_GROUP_TITLES[Math.floor(Math.random() * DEFAULT_GROUP_TITLES.length)];
+  const room = buildNewGroupRoomObject({
+    roomId: `groom_${Date.now()}_${randomHex(6)}`,
+    groupCode: randomReturnCode(),
+    title: cleanTitle,
+    isPublic,
+    maxMembers,
+    topic: chosenTopic,
+    region: prefs.region,
+    language: prefs.language,
+    hostId: prefs.anonId,
+    roomKey: generateRoomKeyBase64(),
+  });
+  enterGroupRoom(room, true);
+}
+
+function pickBestOpenGroupFromDirectory() {
+  const candidates = [];
+  const now = Date.now();
+  for (const item of publicGroupsDirectory.values()) {
+    if (now - (item.lastSeenMs || 0) > 11000) continue;
+    if (item.memberCount >= item.maxMembers) continue;
+    if (prefs.blockedIds.includes(item.hostId)) continue;
+    let score = item.memberCount * 3;
+    if (item.topic === prefs.topic && prefs.topic !== "ANY") score += 8;
+    if (item.region === prefs.region || item.region === "GLOBAL" || prefs.region === "GLOBAL") score += 4;
+    if (item.language === "BOTH" || prefs.language === "BOTH" || item.language === prefs.language) score += 4;
+    candidates.push({ item, score });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.length > 0 ? candidates[0].item : null;
+}
+
+function startQuickJoinGroup() {
+  ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
+  stopActiveSession(false);
+  showError(null);
+
+  searchSeconds = 0;
+  document.getElementById("searchingHeadline").textContent = "Scanning live circles…";
+  document.getElementById("queueTicketLabel").textContent = "QUICK-JOIN CIRCLE";
+  document.getElementById("searchTimer").textContent = "00:00";
+  renderSearchFilterTags();
+  switchView("viewSearching");
+  startSearchClock();
+
+  mqtt.connect();
+  mqtt.subscribe(inboxTopic());
+  mqtt.subscribe(GROUP_DIR_TOPIC);
+
+  const immediate = pickBestOpenGroupFromDirectory();
+  if (immediate) {
+    requestJoinPublicGroup(immediate, true);
+    return;
+  }
+
+  quickJoinScanTimer = setTimeout(() => {
+    quickJoinScanTimer = null;
+    if (activeRoom) return;
+    const found = pickBestOpenGroupFromDirectory();
+    if (found) {
+      requestJoinPublicGroup(found, true);
+    } else {
+      const autoTitle =
+        prefs.topic && prefs.topic !== "ANY" && TOPIC_LABELS[prefs.topic]
+          ? `${TOPIC_LABELS[prefs.topic]} Circle`
+          : DEFAULT_GROUP_TITLES[Math.floor(Math.random() * DEFAULT_GROUP_TITLES.length)];
+      createAndEnterGroupRoom({
+        title: autoTitle,
+        isPublic: true,
+        maxMembers: 8,
+        topic: prefs.topic,
+      });
+    }
+  }, 1800);
+}
+
+function requestJoinPublicGroup(summary, fallbackCreateOnFail = false) {
+  if (!summary?.roomId || !summary?.hostId) return;
+  ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
+  stopActiveSession(false);
+  showError(null);
+
+  const reqId = `greq_${Date.now()}_${randomHex(6)}`;
+  searchSeconds = 0;
+  document.getElementById("searchingHeadline").textContent = `Joining ${summary.title}…`;
+  document.getElementById("queueTicketLabel").textContent = `CIRCLE #${summary.groupCode}`;
+  document.getElementById("searchTimer").textContent = "00:00";
+  renderSearchFilterTags();
+  switchView("viewSearching");
+  startSearchClock();
+
+  mqtt.connect();
+  mqtt.subscribe(inboxTopic());
+
+  const sendReq = () => {
+    if (!pendingGroupJoin || pendingGroupJoin.reqId !== reqId || activeRoom) return;
+    mqtt.publish(
+      `${TOPIC_PREFIX}/inbox/${summary.hostId}`,
+      JSON.stringify({
+        type: "GROUP_JOIN_REQ",
+        reqId,
+        roomId: summary.roomId,
+        groupCode: summary.groupCode,
+        requesterId: prefs.anonId,
+        alias: myGroupAlias(),
+        colorIndex: myGroupColorIndex(),
+        ts: Date.now(),
+      })
+    );
+  };
+
+  pendingGroupJoin = {
+    reqId,
+    mode: "PUBLIC",
+    roomId: summary.roomId,
+    groupCode: summary.groupCode,
+    hostId: summary.hostId,
+    fallbackCreateOnFail,
+    seekTopic: null,
+    retryTimer: setInterval(sendReq, 1400),
+    timeoutTimer: setTimeout(() => {
+      if (!pendingGroupJoin || pendingGroupJoin.reqId !== reqId || activeRoom) return;
+      publicGroupsDirectory.delete(summary.roomId);
+      updateNavGroupsBadge();
+      cancelSearch();
+      if (fallbackCreateOnFail) {
+        createAndEnterGroupRoom({
+          title: DEFAULT_GROUP_TITLES[Math.floor(Math.random() * DEFAULT_GROUP_TITLES.length)],
+          isPublic: true,
+          maxMembers: 8,
+          topic: prefs.topic,
+        });
+      } else {
+        showToast("Circle host didn't respond — try another or create one");
+        switchView("viewGroups");
+      }
+    }, 5500),
+  };
+  sendReq();
+}
+
+function startJoinGroupByCode(rawCode) {
+  ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
+  const cleanCode = normalizeCode(rawCode);
+  if (cleanCode.length !== 6) {
+    showToast("Enter a 6-character Circle Code");
+    return;
+  }
+  stopActiveSession(false);
+  showError(null);
+
+  const reqId = `greq_${Date.now()}_${randomHex(6)}`;
+  const seekTopic = groupCodeTopic(cleanCode);
+  searchSeconds = 0;
+  document.getElementById("searchingHeadline").textContent = `Dialing circle #${cleanCode}…`;
+  document.getElementById("queueTicketLabel").textContent = `CIRCLE #${cleanCode}`;
+  document.getElementById("searchTimer").textContent = "00:00";
+  renderSearchFilterTags();
+  switchView("viewSearching");
+  startSearchClock();
+
+  mqtt.connect();
+  mqtt.subscribe(inboxTopic());
+
+  const sendSeek = () => {
+    if (!pendingGroupJoin || pendingGroupJoin.reqId !== reqId || activeRoom) return;
+    mqtt.publish(
+      seekTopic,
+      JSON.stringify({
+        type: "GROUP_CODE_SEEK",
+        reqId,
+        requesterId: prefs.anonId,
+        alias: myGroupAlias(),
+        colorIndex: myGroupColorIndex(),
+        ts: Date.now(),
+      })
+    );
+    for (const dirItem of publicGroupsDirectory.values()) {
+      if (dirItem.groupCode === cleanCode && dirItem.hostId) {
+        mqtt.publish(
+          `${TOPIC_PREFIX}/inbox/${dirItem.hostId}`,
+          JSON.stringify({
+            type: "GROUP_JOIN_REQ",
+            reqId,
+            roomId: dirItem.roomId,
+            groupCode: cleanCode,
+            requesterId: prefs.anonId,
+            alias: myGroupAlias(),
+            colorIndex: myGroupColorIndex(),
+            ts: Date.now(),
+          })
+        );
+      }
+    }
+  };
+
+  pendingGroupJoin = {
+    reqId,
+    mode: "CODE",
+    roomId: null,
+    groupCode: cleanCode,
+    hostId: null,
+    fallbackCreateOnFail: false,
+    seekTopic,
+    retryTimer: setInterval(sendSeek, 1500),
+    timeoutTimer: setTimeout(() => {
+      if (!pendingGroupJoin || pendingGroupJoin.reqId !== reqId || activeRoom) return;
+      cancelSearch();
+      showToast(`No active circle found on code #${cleanCode}`);
+      switchView("viewGroups");
+    }, 7500),
+  };
+  sendSeek();
+}
+
+function syncHostCodeSubscription() {
+  if (!activeRoom?.isGroup) return;
+  const shouldHost = activeRoom.hostId === prefs.anonId;
+  const codeTopic = groupCodeTopic(activeRoom.reconnectCode);
+  if (shouldHost && activeHostedCodeTopic !== codeTopic) {
+    if (activeHostedCodeTopic) mqtt.unsubscribe(activeHostedCodeTopic);
+    activeHostedCodeTopic = codeTopic;
+    mqtt.subscribe(codeTopic);
+  } else if (!shouldHost && activeHostedCodeTopic) {
+    mqtt.unsubscribe(activeHostedCodeTopic);
+    activeHostedCodeTopic = null;
+  }
+}
+
+function broadcastPublicGroupBeacon() {
+  if (!activeRoom?.isGroup || activeRoom.hostId !== prefs.anonId || !activeRoom.isPublic) return;
+  const payload = {
+    type: "GROUP_BEACON",
+    roomId: activeRoom.id,
+    groupCode: activeRoom.reconnectCode,
+    title: activeRoom.title,
+    region: activeRoom.region,
+    language: activeRoom.language,
+    topic: activeRoom.topic,
+    hostId: prefs.anonId,
+    hostAlias: myGroupAlias(),
+    maxMembers: activeRoom.maxMembers,
+    memberCount: activeRoom.members.size,
+    activeMusicTitle: sharedMusic.activeTrack ? sharedMusic.activeTrack.title : "",
+    activeGame: activeRoom.activeGame || "NONE",
+    ts: Date.now(),
+  };
+  mqtt.publish(GROUP_DIR_TOPIC, JSON.stringify(payload));
+  handleGroupDirectoryPacket(JSON.stringify(payload));
+}
+
+function startGroupHeartbeatAndFailoverLoop() {
+  clearInterval(groupHeartbeatTimer);
+  syncHostCodeSubscription();
+  if (activeRoom?.isGroup && activeRoom.hostId === prefs.anonId && activeRoom.isPublic) {
+    broadcastPublicGroupBeacon();
+  }
+  const tick = async () => {
+    if (!activeRoom?.isGroup) return;
+    const me = activeRoom.members.get(prefs.anonId);
+    if (me) {
+      me.alias = myGroupAlias();
+      me.lastHeartbeatMs = Date.now();
+      me.isHost = activeRoom.hostId === prefs.anonId;
+    }
+    await publishRoomEncrypted({
+      type: "GROUP_HEARTBEAT",
+      senderId: prefs.anonId,
+      alias: myGroupAlias(),
+      colorIndex: myGroupColorIndex(),
+      joinedAtMs: me ? me.joinedAtMs : activeRoom.createdAt,
+      isHost: activeRoom.hostId === prefs.anonId,
+      listeningMusic: Boolean(sharedMusic.activeTrack && sharedMusic.hasJoinedListening),
+      ts: Date.now(),
+    });
+    if (activeRoom?.isGroup && activeRoom.hostId === prefs.anonId) {
+      syncHostCodeSubscription();
+      if (activeRoom.isPublic) {
+        broadcastPublicGroupBeacon();
+      }
+    }
+  };
+  groupHeartbeatTimer = setInterval(tick, 3000);
+}
+
+function checkGroupRosterAndHostFailover() {
+  if (!activeRoom?.isGroup) return;
+  const now = Date.now();
+  const me = activeRoom.members.get(prefs.anonId);
+  if (me) me.lastHeartbeatMs = now;
+
+  let rosterChanged = false;
+  for (const [peerId, member] of Array.from(activeRoom.members.entries())) {
+    if (peerId === prefs.anonId) continue;
+    if (now - (member.lastHeartbeatMs || now) > 10500) {
+      activeRoom.members.delete(peerId);
+      groupTypingPeers.delete(peerId);
+      groupMusicListeners.delete(peerId);
+      rosterChanged = true;
+      appendSystemGroupNote(`${member.alias} drifted away`);
+    }
+  }
+
+  for (const [peerId, tInfo] of Array.from(groupTypingPeers.entries())) {
+    if (now > tInfo.expiresAt) {
+      groupTypingPeers.delete(peerId);
+      rosterChanged = true;
+    }
+  }
+
+  if (!activeRoom.members.has(activeRoom.hostId)) {
+    const sorted = Array.from(activeRoom.members.values()).sort((a, b) => {
+      if (a.joinedAtMs !== b.joinedAtMs) return a.joinedAtMs - b.joinedAtMs;
+      return a.anonId.localeCompare(b.anonId);
+    });
+    if (sorted.length > 0) {
+      const nextHost = sorted[0];
+      activeRoom.hostId = nextHost.anonId;
+      for (const m of activeRoom.members.values()) {
+        m.isHost = m.anonId === activeRoom.hostId;
+      }
+      rosterChanged = true;
+      syncHostCodeSubscription();
+      if (activeRoom.hostId === prefs.anonId) {
+        broadcastPublicGroupBeacon();
+        appendSystemGroupNote("You are now hosting this circle");
+      } else {
+        appendSystemGroupNote(`${nextHost.alias} is now hosting this circle`);
+      }
+    }
+  }
+
+  if (rosterChanged) {
+    updateChatHeaderStatus();
+    renderNowPlayingBar();
+    if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+      renderGroupMembersModal();
+    }
+  }
+}
+
+async function hostKickMember(targetId) {
+  if (!activeRoom?.isGroup || activeRoom.hostId !== prefs.anonId) return;
+  if (!targetId || targetId === prefs.anonId) return;
+  const target = activeRoom.members.get(targetId);
+  const targetAlias = target ? target.alias : autoAliasForAnonId(targetId);
+
+  activeRoom.bannedIds.add(targetId);
+  activeRoom.members.delete(targetId);
+  groupTypingPeers.delete(targetId);
+  groupMusicListeners.delete(targetId);
+
+  await publishRoomEncrypted({
+    type: "GROUP_MOD_KICK",
+    senderId: prefs.anonId,
+    senderAlias: myGroupAlias(),
+    targetId,
+    targetAlias,
+    ts: Date.now(),
+  });
+  appendSystemGroupNote(`${targetAlias} was removed by host`);
+  broadcastPublicGroupBeacon();
+  updateChatHeaderStatus();
+  renderGroupMembersModal();
+}
+
+function voteKickThresholdForRoom(room) {
+  const activeCount = Math.max(2, room?.members?.size || 2);
+  return Math.max(2, Math.ceil((activeCount - 1) / 2));
+}
+
+function applyGroupVoteKick(voterId, targetId, targetAliasFallback = "") {
+  if (!activeRoom?.isGroup || !voterId || !targetId) return;
+  if (!activeRoom.members.has(voterId)) return;
+  let voters = activeRoom.voteKicks.get(targetId);
+  if (!voters) {
+    voters = new Set();
+    activeRoom.voteKicks.set(targetId, voters);
+  }
+  if (voters.has(voterId)) return;
+  voters.add(voterId);
+
+  const threshold = voteKickThresholdForRoom(activeRoom);
+  const targetAlias = resolveGroupSenderAlias(targetId, targetAliasFallback);
+
+  if (voters.size >= threshold) {
+    if (targetId === prefs.anonId) {
+      showToast("Removed from circle by group vote");
+      finishSession(false);
+      return;
+    }
+    activeRoom.bannedIds.add(targetId);
+    activeRoom.members.delete(targetId);
+    groupTypingPeers.delete(targetId);
+    groupMusicListeners.delete(targetId);
+    appendSystemGroupNote(`${targetAlias} was removed by circle vote`);
+    if (activeRoom.hostId === prefs.anonId) broadcastPublicGroupBeacon();
+    updateChatHeaderStatus();
+  } else {
+    appendSystemGroupNote(`Vote to remove ${targetAlias} (${voters.size}/${threshold})`);
+  }
+
+  if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+    renderGroupMembersModal();
+  }
+}
+
+async function voteKickMember(targetId) {
+  if (!activeRoom?.isGroup || !targetId || targetId === prefs.anonId) return;
+  const targetAlias = resolveGroupSenderAlias(targetId);
+  await publishRoomEncrypted({
+    type: "GROUP_VOTE_KICK",
+    senderId: prefs.anonId,
+    senderAlias: myGroupAlias(),
+    targetId,
+    targetAlias,
+    ts: Date.now(),
+  });
+  applyGroupVoteKick(prefs.anonId, targetId, targetAlias);
+}
+
+function toggleMuteGroupMember(targetId) {
+  if (!activeRoom?.isGroup || !targetId || targetId === prefs.anonId) return;
+  const alias = resolveGroupSenderAlias(targetId);
+  if (activeRoom.mutedPeerIds.has(targetId)) {
+    activeRoom.mutedPeerIds.delete(targetId);
+    showToast(`Unmuted ${alias}`);
+  } else {
+    activeRoom.mutedPeerIds.add(targetId);
+    groupTypingPeers.delete(targetId);
+    showToast(`Muted ${alias} on your screen`);
+  }
+  renderChatMessages();
+  updateChatHeaderStatus();
+  if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+    renderGroupMembersModal();
+  }
+}
+
+function hideMentionSuggestions() {
+  const bar = document.getElementById("mentionSuggestBar");
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.replaceChildren();
+  }
+}
+
+function updateMentionSuggestionsFromInput() {
+  const bar = document.getElementById("mentionSuggestBar");
+  const input = document.getElementById("messageInput");
+  if (!bar || !input || !activeRoom?.isGroup) {
+    hideMentionSuggestions();
+    return;
+  }
+  const cursor = input.selectionStart ?? input.value.length;
+  const uptoCursor = input.value.slice(0, cursor);
+  const match = uptoCursor.match(/(?:^|\s)@([^\s@]{0,22})$/);
+  if (!match) {
+    hideMentionSuggestions();
+    return;
+  }
+  const query = match[1].toLowerCase();
+  const candidates = [];
+  for (const m of activeRoom.members.values()) {
+    if (m.anonId === prefs.anonId) continue;
+    if (activeRoom.mutedPeerIds.has(m.anonId)) continue;
+    if (!query || m.alias.toLowerCase().includes(query)) {
+      candidates.push(m);
+    }
+  }
+  if (candidates.length === 0) {
+    hideMentionSuggestions();
+    return;
+  }
+  bar.replaceChildren();
+  for (const member of candidates.slice(0, 8)) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "mention-suggest-chip";
+    const dot = document.createElement("span");
+    dot.className = `member-color-dot member-dot-${member.colorIndex % 8}`;
+    const txt = document.createElement("span");
+    txt.textContent = `@${member.alias}`;
+    chip.append(dot, txt);
+    chip.onclick = () => insertMentionIntoInput(member);
+    bar.appendChild(chip);
+  }
+  bar.classList.remove("hidden");
+}
+
+function insertMentionIntoInput(member) {
+  const input = document.getElementById("messageInput");
+  if (!input || !member) return;
+  const cursor = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, cursor);
+  const after = input.value.slice(cursor);
+  const replacedBefore = before.replace(/(^|\s)@([^\s@]{0,22})$/, `$1@${member.alias} `);
+  input.value = replacedBefore + after;
+  const nextPos = replacedBefore.length;
+  input.focus();
+  try {
+    input.setSelectionRange(nextPos, nextPos);
+  } catch {}
+  hideMentionSuggestions();
+}
+
+function extractMentionIdsFromText(text) {
+  if (!activeRoom?.isGroup || !text || !text.includes("@")) return [];
+  const lower = text.toLowerCase();
+  const ids = [];
+  for (const m of activeRoom.members.values()) {
+    if (m.anonId === prefs.anonId) continue;
+    const token = `@${m.alias.toLowerCase()}`;
+    if (lower.includes(token)) {
+      ids.push(m.anonId);
+    }
+  }
+  return ids;
+}
+
+async function enterGroupRoom(room, createdByMe = false) {
+  cancelSearch();
+  resetRitualsMemory();
+  activeRoom = room;
+  activeMessages = [];
+  isStrangerTyping = false;
+  chatSeconds = 0;
+
+  mqtt.subscribe(groupRoomTopic(room.id));
+  startGroupHeartbeatAndFailoverLoop();
+
+  if (room.initialAmbientSound && AMBIENT_SOUNDS[room.initialAmbientSound] && room.initialAmbientSound !== "NONE") {
+    activeAmbientSound = room.initialAmbientSound;
+    ambientAudio.update(activeAmbientSound, isAmbientMutedLocally, false);
+    syncAmbientControls();
+  }
+  if (room.initialSharedMusic?.track) {
+    handleIncomingMusicSync({
+      action: "CUE",
+      track: room.initialSharedMusic.track,
+      isPlaying: room.initialSharedMusic.isPlaying,
+      positionSec: room.initialSharedMusic.positionSec,
+      updatedAtMs: room.initialSharedMusic.updatedAtMs,
+    });
+  }
+
+  prefs.totalChats += 1;
+  savePrefs();
+  await vault.ensureSession(room);
+  await refreshVaultCounts();
+  syncLobbyControls();
+
+  document.getElementById("chatPeerTitle").textContent = room.title;
+  document.getElementById("roomCodeBadge").textContent = `#${room.reconnectCode}`;
+  document.getElementById("groupMembersBtn").classList.remove("hidden");
+  document.getElementById("nextStrangerBtn").textContent = "Switch";
+  document.getElementById("messageInput").value = "";
+  document.getElementById("messageInput").placeholder = `Message as ${myGroupAlias()}… (@ to mention)`;
+  document.getElementById("piiWarningBox").classList.add("hidden");
+  clearReplyTarget();
+  hideMentionSuggestions();
+
+  appendSystemGroupNote(
+    createdByMe
+      ? `Circle #${room.reconnectCode} is live (max ${room.maxMembers}). Tap #${room.reconnectCode} or the members pill to invite people.`
+      : `Joined "${room.title}" as ${myGroupAlias()}. Tap @ to mention anyone.`
+  );
+
+  if (!createdByMe) {
+    await publishRoomEncrypted({
+      type: "GROUP_MEMBER_JOIN",
+      senderId: prefs.anonId,
+      alias: myGroupAlias(),
+      colorIndex: myGroupColorIndex(),
+      joinedAtMs: room.members.get(prefs.anonId)?.joinedAtMs || Date.now(),
+      ts: Date.now(),
+    });
+  }
+
+  renderMiniGameBanner();
+  renderChatMessages();
+  updateChatHeaderStatus();
+  switchView("viewChat");
+  startChatClock();
+
+  triggerBrowserNotification({
+    title: createdByMe ? `Created "${room.title}"` : `Joined "${room.title}"`,
+    body: `Circle #${room.reconnectCode} · ${room.members.size}/${room.maxMembers} online`,
+    tag: "talkstrangers-match",
+    isMatch: true,
+  });
+}
+
 function handleInbox(payloadStr) {
   let data;
   try {
     data = JSON.parse(payloadStr);
   } catch {
+    return;
+  }
+  if (data?.type === "GROUP_JOIN_REQ") {
+    handleGroupJoinRequestAsHost(data);
+    return;
+  }
+  if (data?.type === "GROUP_JOIN_ACCEPT") {
+    if (!pendingGroupJoin || activeRoom) return;
+    if (data.reqId !== pendingGroupJoin.reqId || !data.roomId || !data.roomKey) return;
+    const room = buildNewGroupRoomObject({
+      roomId: String(data.roomId),
+      groupCode: String(data.groupCode || pendingGroupJoin.groupCode || randomReturnCode()),
+      title: String(data.title || "Midnight Circle"),
+      isPublic: data.isPublic !== false,
+      maxMembers: Number(data.maxMembers || 8),
+      topic: String(data.topic || prefs.topic),
+      region: String(data.region || prefs.region),
+      language: String(data.language || prefs.language),
+      hostId: String(data.hostId || pendingGroupJoin.hostId || ""),
+      roomKey: String(data.roomKey),
+      initialMembers: Array.isArray(data.members) ? data.members : [],
+      bannedIds: Array.isArray(data.bannedIds) ? data.bannedIds : [],
+      activeGame: String(data.activeGame || "NONE"),
+      gamePromptIndex: Number(data.gamePromptIndex || 0),
+      initialAmbientSound: String(data.activeAmbientSound || "NONE"),
+      initialSharedMusic: data.sharedMusic || null,
+    });
+    enterGroupRoom(room, false);
+    return;
+  }
+  if (data?.type === "GROUP_JOIN_REJECT") {
+    if (!pendingGroupJoin || activeRoom) return;
+    if (data.reqId !== pendingGroupJoin.reqId) return;
+    const fallback = pendingGroupJoin.fallbackCreateOnFail;
+    const reason = String(data.reason || "");
+    if (data.roomId) {
+      publicGroupsDirectory.delete(String(data.roomId));
+      updateNavGroupsBadge();
+    }
+    cancelSearch();
+    if (fallback) {
+      createAndEnterGroupRoom({
+        title: DEFAULT_GROUP_TITLES[Math.floor(Math.random() * DEFAULT_GROUP_TITLES.length)],
+        isPublic: true,
+        maxMembers: 8,
+        topic: prefs.topic,
+      });
+    } else {
+      showToast(
+        reason === "FULL"
+          ? "That circle is currently full"
+          : "Unable to join this circle"
+      );
+      switchView("viewGroups");
+    }
     return;
   }
   if (data?.type === "MATCH_OFFER") {
@@ -2759,6 +3990,7 @@ function handleInbox(payloadStr) {
 
     const room = {
       id: data.roomId,
+      isGroup: false,
       peerId: data.fromId,
       region: data.region || prefs.region,
       language: data.language || prefs.language,
@@ -2804,10 +4036,15 @@ async function enterRoom(room) {
   await refreshVaultCounts();
   syncLobbyControls();
 
+  document.getElementById("chatPeerTitle").textContent = "Stranger";
   document.getElementById("roomCodeBadge").textContent = `#${room.reconnectCode}`;
+  document.getElementById("groupMembersBtn").classList.add("hidden");
+  document.getElementById("nextStrangerBtn").textContent = "Next";
   document.getElementById("messageInput").value = "";
+  document.getElementById("messageInput").placeholder = "Message…";
   document.getElementById("piiWarningBox").classList.add("hidden");
   clearReplyTarget();
+  hideMentionSuggestions();
   renderMiniGameBanner();
   renderChatMessages();
   updateChatHeaderStatus();
@@ -2823,21 +4060,156 @@ async function enterRoom(room) {
 }
 
 async function handleDecryptedRoomPacket(pkt) {
-  if (!activeRoom || pkt.senderId === prefs.anonId) return;
+  if (!activeRoom || !pkt || pkt.senderId === prefs.anonId) return;
+  const senderId = String(pkt.senderId || "");
+
+  if (activeRoom.isGroup) {
+    if (activeRoom.bannedIds.has(senderId) || prefs.blockedIds.includes(senderId)) return;
+
+    if (pkt.type === "GROUP_MEMBER_JOIN") {
+      const now = Date.now();
+      const alias = sanitizeNickname(pkt.alias) || autoAliasForAnonId(senderId);
+      const isNew = !activeRoom.members.has(senderId);
+      activeRoom.members.set(senderId, {
+        anonId: senderId,
+        alias,
+        colorIndex: colorIndexForAnonId(senderId),
+        joinedAtMs: Number(pkt.joinedAtMs || now),
+        lastHeartbeatMs: now,
+        isHost: senderId === activeRoom.hostId,
+      });
+      activeRoom.peakMembers = Math.max(Number(activeRoom.peakMembers || 1), activeRoom.members.size);
+      if (isNew) {
+        appendSystemGroupNote(`${alias} joined the circle`);
+      }
+      if (activeRoom.hostId === prefs.anonId) broadcastPublicGroupBeacon();
+      updateChatHeaderStatus();
+      if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+        renderGroupMembersModal();
+      }
+      return;
+    }
+
+    if (pkt.type === "GROUP_HEARTBEAT") {
+      const now = Date.now();
+      const existing = activeRoom.members.get(senderId);
+      const alias = sanitizeNickname(pkt.alias) || (existing ? existing.alias : autoAliasForAnonId(senderId));
+      activeRoom.members.set(senderId, {
+        anonId: senderId,
+        alias,
+        colorIndex: colorIndexForAnonId(senderId),
+        joinedAtMs: Number(pkt.joinedAtMs || existing?.joinedAtMs || now),
+        lastHeartbeatMs: now,
+        isHost: senderId === activeRoom.hostId,
+      });
+      activeRoom.peakMembers = Math.max(Number(activeRoom.peakMembers || 1), activeRoom.members.size);
+      if (pkt.listeningMusic) {
+        groupMusicListeners.add(senderId);
+      } else {
+        groupMusicListeners.delete(senderId);
+      }
+      if (!existing) {
+        updateChatHeaderStatus();
+      }
+      return;
+    }
+
+    if (pkt.type === "GROUP_LEAVE") {
+      const leaving = activeRoom.members.get(senderId);
+      const alias = sanitizeNickname(pkt.alias) || leaving?.alias || autoAliasForAnonId(senderId);
+      activeRoom.members.delete(senderId);
+      groupTypingPeers.delete(senderId);
+      groupMusicListeners.delete(senderId);
+      appendSystemGroupNote(`${alias} left the circle`);
+      checkGroupRosterAndHostFailover();
+      if (activeRoom?.hostId === prefs.anonId) broadcastPublicGroupBeacon();
+      updateChatHeaderStatus();
+      if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+        renderGroupMembersModal();
+      }
+      return;
+    }
+
+    if (pkt.type === "GROUP_SEEN") {
+      const seenTs = Number(pkt.seenUpToTs || 0);
+      if (seenTs > 0 && senderId) {
+        const prev = groupSeenByPeer.get(senderId);
+        if (!prev || seenTs >= prev.seenUpToTs) {
+          groupSeenByPeer.set(senderId, {
+            alias: resolveGroupSenderAlias(senderId, pkt.senderAlias),
+            seenUpToTs: seenTs,
+            seenAt: Number(pkt.seenAt || Date.now()),
+          });
+          renderChatMessages();
+        }
+      }
+      return;
+    }
+
+    if (pkt.type === "GROUP_MOD_KICK") {
+      if (senderId !== activeRoom.hostId) return;
+      const targetId = String(pkt.targetId || "");
+      const targetAlias = resolveGroupSenderAlias(targetId, pkt.targetAlias);
+      if (targetId === prefs.anonId) {
+        showToast("You were removed from this circle by the host");
+        finishSession(false);
+        return;
+      }
+      activeRoom.bannedIds.add(targetId);
+      activeRoom.members.delete(targetId);
+      groupTypingPeers.delete(targetId);
+      groupMusicListeners.delete(targetId);
+      appendSystemGroupNote(`${targetAlias} was removed by host`);
+      updateChatHeaderStatus();
+      if (!document.getElementById("groupMembersModal")?.classList.contains("hidden")) {
+        renderGroupMembersModal();
+      }
+      return;
+    }
+
+    if (pkt.type === "GROUP_VOTE_KICK") {
+      const targetId = String(pkt.targetId || "");
+      if (targetId) {
+        applyGroupVoteKick(senderId, targetId, String(pkt.targetAlias || ""));
+      }
+      return;
+    }
+  }
 
   if (pkt.type === "MSG") {
+    if (activeRoom.isGroup && activeRoom.mutedPeerIds.has(senderId)) return;
+    if (activeRoom.isGroup && senderId && !activeRoom.members.has(senderId)) {
+      activeRoom.members.set(senderId, {
+        anonId: senderId,
+        alias: sanitizeNickname(pkt.senderAlias) || autoAliasForAnonId(senderId),
+        colorIndex: colorIndexForAnonId(senderId),
+        joinedAtMs: Date.now(),
+        lastHeartbeatMs: Date.now(),
+        isHost: senderId === activeRoom.hostId,
+      });
+    }
     let replyTo = null;
     if (pkt.replyTo && typeof pkt.replyTo === "object" && pkt.replyTo.text) {
       replyTo = {
         id: String(pkt.replyTo.id || ""),
         text: String(pkt.replyTo.text || "").slice(0, 180),
         senderId: String(pkt.replyTo.senderId || ""),
+        senderAlias: String(pkt.replyTo.senderAlias || ""),
       };
     }
+    const senderAlias = activeRoom.isGroup
+      ? resolveGroupSenderAlias(senderId, pkt.senderAlias)
+      : "Stranger";
+    const mentions = Array.isArray(pkt.mentions) ? pkt.mentions.map(String) : [];
     const msg = {
       id: pkt.id || `msg_${Date.now()}_${randomHex(6)}`,
       roomId: activeRoom.id,
-      senderId: pkt.senderId,
+      senderId,
+      senderAlias,
+      senderColorIndex: Number.isFinite(pkt.senderColorIndex)
+        ? Number(pkt.senderColorIndex)
+        : colorIndexForAnonId(senderId),
+      mentions,
       isMine: false,
       text: String(pkt.text || ""),
       kind: pkt.kind || "TEXT",
@@ -2849,6 +4221,9 @@ async function handleDecryptedRoomPacket(pkt) {
       activeMessages.push(msg);
       activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
       isStrangerTyping = false;
+      if (activeRoom.isGroup) {
+        groupTypingPeers.delete(senderId);
+      }
       if (msg.kind === "NAPKIN_SKETCH") {
         sketchStrokes = [];
         peerSketchCursor = null;
@@ -2856,18 +4231,28 @@ async function handleDecryptedRoomPacket(pkt) {
       }
       renderChatMessages();
       updateChatHeaderStatus();
-      await vault.saveMessage(activeRoom, msg, activeMessages.length, chatSeconds);
+      await vault.saveMessage(activeRoom, msg, activeMessages.filter((m) => m.kind !== "SYSTEM").length, chatSeconds);
       refreshVaultCounts();
 
-      const notifTitle =
-        replyTo && replyTo.senderId === prefs.anonId
-          ? "Stranger replied to you"
-          : "Stranger";
+      const mentionedMe =
+        mentions.includes(prefs.anonId) ||
+        (activeRoom.isGroup && msg.text.toLowerCase().includes(`@${myGroupAlias().toLowerCase()}`));
+      const repliedToMe = Boolean(replyTo && replyTo.senderId === prefs.anonId);
+
+      let notifTitle = "Stranger";
+      if (activeRoom.isGroup) {
+        if (mentionedMe) notifTitle = `${senderAlias} mentioned you in ${activeRoom.title}`;
+        else if (repliedToMe) notifTitle = `${senderAlias} replied to you`;
+        else notifTitle = `${senderAlias} · ${activeRoom.title}`;
+      } else if (repliedToMe) {
+        notifTitle = "Stranger replied to you";
+      }
+
       triggerBrowserNotification({
         title: notifTitle,
         body: humanPreviewFor(msg.kind, msg.text),
-        tag: "talkstrangers-chat",
-        isMatch: false,
+        tag: mentionedMe || repliedToMe ? `talkstrangers-mention-${msg.id}` : "talkstrangers-chat",
+        isMatch: mentionedMe,
       });
 
       emitSeenForLatestIncomingIfVisible();
@@ -2886,13 +4271,26 @@ async function handleDecryptedRoomPacket(pkt) {
       renderChatMessages();
     }
   } else if (pkt.type === "TYPING") {
-    isStrangerTyping = Boolean(pkt.typing);
+    if (activeRoom.isGroup) {
+      if (activeRoom.mutedPeerIds.has(senderId)) return;
+      if (pkt.typing) {
+        groupTypingPeers.set(senderId, {
+          alias: resolveGroupSenderAlias(senderId, pkt.senderAlias),
+          expiresAt: Date.now() + 4200,
+        });
+      } else {
+        groupTypingPeers.delete(senderId);
+      }
+    } else {
+      isStrangerTyping = Boolean(pkt.typing);
+    }
     updateChatHeaderStatus();
     renderChatMessages();
   } else if (pkt.type === "GAME") {
     activeRoom.activeGame = pkt.game || "NONE";
     activeRoom.gamePromptIndex = Number(pkt.promptIndex || 0);
     renderMiniGameBanner();
+    if (activeRoom.isGroup && activeRoom.hostId === prefs.anonId) broadcastPublicGroupBeacon();
   } else if (pkt.type === "BLIND_COMMIT") {
     const cardId = String(pkt.cardId || "");
     const sealed = String(pkt.sealed || "");
@@ -3005,7 +4403,8 @@ async function handleDecryptedRoomPacket(pkt) {
     syncSketchIndicators();
     const sheetOpen = !document.getElementById("sketchpadModal").classList.contains("hidden");
     if (peerSketchOpen && !sheetOpen) {
-      showToast("Stranger opened the napkin sketchpad — tap + to draw together");
+      const who = activeRoom.isGroup ? resolveGroupSenderAlias(senderId) : "Stranger";
+      showToast(`${who} opened the napkin sketchpad — tap + to draw together`);
     }
   } else if (pkt.type === "SKETCH_STROKE") {
     const strokeId = String(pkt.strokeId || "");
@@ -3046,23 +4445,39 @@ async function handleDecryptedRoomPacket(pkt) {
     const running = ambientAudio.update(sound, isAmbientMutedLocally, isSharedMusicAudible());
     syncAmbientControls();
     updateChatHeaderStatus();
+    const who = activeRoom.isGroup ? resolveGroupSenderAlias(senderId) : "Stranger";
     if (sound === "NONE") {
-      showToast("Stranger turned off the room soundscape");
+      showToast(`${who} turned off the room soundscape`);
     } else if (!running && !isAmbientMutedLocally) {
-      showToast(`Stranger tuned to ${AMBIENT_SOUNDS[sound].title} — tap sound icon to listen`);
+      showToast(`${who} tuned to ${AMBIENT_SOUNDS[sound].title} — tap sound icon to listen`);
     } else {
-      showToast(`Stranger tuned the room to ${AMBIENT_SOUNDS[sound].title}`);
+      showToast(`${who} tuned the room to ${AMBIENT_SOUNDS[sound].title}`);
     }
   } else if (pkt.type === "MUSIC_SYNC") {
+    if (activeRoom.isGroup && senderId) {
+      if (String(pkt.action || "").toUpperCase() === "STOP") {
+        groupMusicListeners.clear();
+      } else {
+        groupMusicListeners.add(senderId);
+      }
+    }
     handleIncomingMusicSync(pkt);
   } else if (pkt.type === "MUSIC_JOIN") {
-    sharedMusic.peerListening = pkt.joined !== false;
+    const joined = pkt.joined !== false;
+    if (activeRoom.isGroup) {
+      if (joined) groupMusicListeners.add(senderId);
+      else groupMusicListeners.delete(senderId);
+      sharedMusic.peerListening = groupMusicListeners.size > 0;
+    } else {
+      sharedMusic.peerListening = joined;
+    }
     renderNowPlayingBar();
     syncMusicTrayIndicators();
-    if (sharedMusic.peerListening && sharedMusic.activeTrack) {
-      showToast("Stranger tuned in — listening together");
+    if (joined && sharedMusic.activeTrack) {
+      const who = activeRoom.isGroup ? resolveGroupSenderAlias(senderId) : "Stranger";
+      showToast(`${who} tuned in — listening together`);
     }
-  } else if (pkt.type === "LEAVE") {
+  } else if (pkt.type === "LEAVE" && !activeRoom.isGroup) {
     finishSession(false);
   }
 }
@@ -3523,6 +4938,9 @@ async function cueSharedTrack(rawTrack, emitVaultCard = true) {
   syncSketchIndicators();
 
   await publishMusicSync("CUE", cleanTrack, true, 0);
+  if (activeRoom?.isGroup && activeRoom.hostId === prefs.anonId) {
+    broadcastPublicGroupBeacon();
+  }
   if (!wasJoined) {
     await publishRoomEncrypted({
       type: "MUSIC_JOIN",
@@ -3627,6 +5045,7 @@ async function stopSharedMusic(broadcast = true) {
   sharedMusic.isExpanded = false;
   sharedMusic.embedErrorCode = null;
   sharedMusic.inviteDismissedForTrackId = null;
+  groupMusicListeners.clear();
 
   refreshAmbientDucking();
   renderNowPlayingBar();
@@ -3635,6 +5054,9 @@ async function stopSharedMusic(broadcast = true) {
 
   if (broadcast && hadTrack && activeRoom) {
     await publishMusicSync("STOP", null, false, 0);
+    if (activeRoom.isGroup && activeRoom.hostId === prefs.anonId) {
+      broadcastPublicGroupBeacon();
+    }
   }
 }
 
@@ -3642,7 +5064,7 @@ function handleIncomingMusicSync(pkt) {
   const action = String(pkt.action || "CUE").toUpperCase();
   if (action === "STOP") {
     stopSharedMusic(false);
-    showToast("Stranger ended the listening session");
+    showToast(activeRoom?.isGroup ? "Listening session ended" : "Stranger ended the listening session");
     return;
   }
 
@@ -3735,12 +5157,16 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
           id: activeReplyTarget.id,
           text: activeReplyTarget.text,
           senderId: activeReplyTarget.senderId,
+          senderAlias: activeReplyTarget.senderAlias || "",
         }
       : null;
+
+  const mentions = activeRoom.isGroup && kind === "TEXT" ? extractMentionIdsFromText(text) : [];
 
   if (overrideText === null) {
     input.value = "";
     document.getElementById("piiWarningBox").classList.add("hidden");
+    hideMentionSuggestions();
   }
   if (attachedReply) {
     clearReplyTarget();
@@ -3748,10 +5174,16 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
   lastTypingSent = false;
   clearTimeout(typingTimeout);
 
+  const myAlias = activeRoom.isGroup ? myGroupAlias() : "You";
+  const myColor = myGroupColorIndex();
+
   const msg = {
     id: `msg_${Date.now()}_${randomHex(6)}`,
     roomId: activeRoom.id,
     senderId: prefs.anonId,
+    senderAlias: myAlias,
+    senderColorIndex: myColor,
+    mentions,
     isMine: true,
     text,
     kind,
@@ -3763,6 +5195,8 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
     type: "MSG",
     id: msg.id,
     senderId: prefs.anonId,
+    senderAlias: myAlias,
+    senderColorIndex: myColor,
     text: msg.text,
     kind: msg.kind,
     ts: msg.ts,
@@ -3770,10 +5204,13 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
   if (attachedReply) {
     wirePayload.replyTo = attachedReply;
   }
+  if (mentions.length > 0) {
+    wirePayload.mentions = mentions;
+  }
 
   const envelope = await encryptRoomPacket(activeRoom.roomKey, wirePayload);
 
-  if (!mqtt.publish(roomTopic(activeRoom.id), envelope)) {
+  if (!mqtt.publish(activeRoomTopic(activeRoom), envelope)) {
     showToast("Reconnecting to live relay… try again in a moment");
     return;
   }
@@ -3782,18 +5219,27 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
   activeMessages.push(msg);
   activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
   renderChatMessages();
-  await vault.saveMessage(activeRoom, msg, activeMessages.length, chatSeconds);
+  await vault.saveMessage(
+    activeRoom,
+    msg,
+    activeMessages.filter((m) => m.kind !== "SYSTEM").length,
+    chatSeconds
+  );
   refreshVaultCounts();
 }
 
 async function sendTypingSignal(isTyping) {
   if (!activeRoom) return;
-  const env = await encryptRoomPacket(activeRoom.roomKey, {
+  const payload = {
     type: "TYPING",
     senderId: prefs.anonId,
     typing: isTyping,
-  });
-  mqtt.publish(roomTopic(activeRoom.id), env);
+  };
+  if (activeRoom.isGroup) {
+    payload.senderAlias = myGroupAlias();
+  }
+  const env = await encryptRoomPacket(activeRoom.roomKey, payload);
+  mqtt.publish(activeRoomTopic(activeRoom), env);
 }
 
 async function syncGameBanner(gameKey, promptIndex) {
@@ -3807,7 +5253,10 @@ async function syncGameBanner(gameKey, promptIndex) {
     game: gameKey,
     promptIndex,
   });
-  mqtt.publish(roomTopic(activeRoom.id), env);
+  mqtt.publish(activeRoomTopic(activeRoom), env);
+  if (activeRoom.isGroup && activeRoom.hostId === prefs.anonId) {
+    broadcastPublicGroupBeacon();
+  }
 }
 
 async function finishSession(endedByMe, findNext = false) {
@@ -3817,16 +5266,21 @@ async function finishSession(endedByMe, findNext = false) {
     else switchView("viewHome");
     return;
   }
+  const isGroup = Boolean(room.isGroup);
+  const peakMembers = isGroup
+    ? Math.max(Number(room.peakMembers || 1), Number(room.members?.size || 1))
+    : 2;
   const duration = chatSeconds;
-  const count = activeMessages.length;
-  const lastMsg = activeMessages[activeMessages.length - 1];
+  const realMessages = activeMessages.filter((m) => m.kind !== "SYSTEM");
+  const count = realMessages.length;
+  const lastMsg = realMessages[realMessages.length - 1];
   const lastText = lastMsg?.text || "";
   const lastKind = lastMsg?.kind || "TEXT";
 
   stopActiveSession(endedByMe);
   clearInterval(clockInterval);
 
-  if (room.reconnectCode?.length === 6) {
+  if (room.reconnectCode?.length === 6 && !isGroup) {
     const label = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     prefs.recentCodes = [
       { code: room.reconnectCode, topic: TOPIC_LABELS[room.topic] || "Any", time: label },
@@ -3835,32 +5289,50 @@ async function finishSession(endedByMe, findNext = false) {
     savePrefs();
   }
 
-  await vault.updateSessionEnd(room.id, duration, count, lastText, lastKind);
+  await vault.updateSessionEnd(room.id, duration, count, lastText, lastKind, peakMembers);
   await refreshVaultCounts();
   syncLobbyControls();
 
   if (findNext) {
-    startLobbySearch();
+    if (isGroup) startQuickJoinGroup();
+    else startLobbySearch();
     return;
   }
 
   endedSummary = {
     roomId: room.id,
+    isGroup,
+    groupTitle: room.title || "",
     returnCode: room.reconnectCode,
     topic: TOPIC_LABELS[room.topic] || "Open",
     durationSeconds: duration,
     messageCount: count,
     endedByMe,
-    peerId: room.peerId,
+    peerId: isGroup ? null : room.peerId,
   };
 
-  document.getElementById("endedHeadline").textContent = endedByMe
+  document.getElementById("endedHeadline").textContent = isGroup
+    ? endedByMe
+      ? `Left "${room.title}".`
+      : "Circle session ended."
+    : endedByMe
     ? "You ended the chat."
     : "Stranger disconnected.";
   document.getElementById("endedReturnCode").textContent = endedSummary.returnCode;
   document.getElementById("statDuration").textContent = formatDuration(duration);
   document.getElementById("statMessages").textContent = String(count);
   document.getElementById("statTopic").textContent = endedSummary.topic;
+
+  const nextSpan = document.querySelector("#endedNextBtn span");
+  if (nextSpan) {
+    nextSpan.textContent = isGroup ? "Quick-join another circle" : "Talk to someone else";
+  }
+  const reconnBtn = document.getElementById("endedReconnectBtn");
+  if (reconnBtn) {
+    reconnBtn.textContent = isGroup ? `Rejoin circle #${endedSummary.returnCode}` : "Reconnect by code";
+  }
+  document.getElementById("endedReportBtn")?.classList.toggle("hidden", isGroup);
+
   switchView("viewEnded");
 }
 
@@ -4052,11 +5524,14 @@ function startChatClock() {
   clearInterval(clockInterval);
   clockInterval = setInterval(() => {
     chatSeconds += 1;
+    if (activeRoom?.isGroup && chatSeconds % 2 === 0) {
+      checkGroupRosterAndHostFailover();
+    }
     updateChatHeaderStatus();
     if (sharedMusic.activeTrack && sharedMusic.hasJoinedListening) {
       updateNowPlayingSublineOnly();
     }
-    if (peerSeenAtMs > 0 && chatSeconds % 30 === 0) {
+    if (!activeRoom?.isGroup && peerSeenAtMs > 0 && chatSeconds % 30 === 0) {
       const seenLabelEl = document.querySelector("#messagesList .ig-receipt.seen .ig-receipt-text");
       if (seenLabelEl) {
         seenLabelEl.textContent = formatInstagramSeenLabel(peerSeenAtMs);
@@ -4067,6 +5542,39 @@ function startChatClock() {
 
 function updateChatHeaderStatus() {
   const el = document.getElementById("chatSubStatus");
+  if (!activeRoom) return;
+
+  if (activeRoom.isGroup) {
+    document.getElementById("chatPeerTitle").textContent = activeRoom.title || "Circle";
+    const rosterBtn = document.getElementById("groupMembersBtn");
+    const countSpan = document.getElementById("groupMembersCountText");
+    if (rosterBtn && countSpan) {
+      rosterBtn.classList.remove("hidden");
+      countSpan.textContent = `${activeRoom.members.size}/${activeRoom.maxMembers}`;
+    }
+
+    const typingNames = Array.from(groupTypingPeers.values()).map((t) => t.alias);
+    if (typingNames.length > 0) {
+      el.textContent =
+        typingNames.length === 1
+          ? `${typingNames[0]} is typing…`
+          : `${typingNames.slice(0, 2).join(", ")} typing…`;
+      el.style.color = "var(--accent)";
+      return;
+    }
+
+    const topicLabel = TOPIC_LABELS[activeRoom.topic] || "Open";
+    let ambientSuffix = "";
+    if (activeAmbientSound !== "NONE" && AMBIENT_SOUNDS[activeAmbientSound]) {
+      const short = AMBIENT_SOUNDS[activeAmbientSound].shortLabel;
+      ambientSuffix = isAmbientMutedLocally ? ` · ${short} (muted)` : ` · ${short}`;
+    }
+    el.textContent = `${activeRoom.members.size} online · ${topicLabel}${ambientSuffix}`;
+    el.style.color = "";
+    return;
+  }
+
+  document.getElementById("groupMembersBtn")?.classList.add("hidden");
   if (isStrangerTyping) {
     el.textContent = "typing…";
     el.style.color = "var(--accent)";
@@ -4149,7 +5657,11 @@ function bindThumbImg(imgEl, glyphEl, url) {
 function buildNowPlayingSubText() {
   const track = sharedMusic.activeTrack;
   if (!track) return "";
-  const listeners = sharedMusic.peerListening ? "2 listening" : "1 listening";
+  let listenerCount = sharedMusic.peerListening ? 2 : 1;
+  if (activeRoom?.isGroup) {
+    listenerCount = Math.max(1, groupMusicListeners.size + (sharedMusic.hasJoinedListening ? 1 : 0));
+  }
+  const listeners = `${listenerCount} listening`;
   const timePart =
     track.sourceType === "RADIO"
       ? sharedMusic.isPlaying
@@ -4194,7 +5706,8 @@ function renderNowPlayingBar() {
     inviteRow.classList.remove("hidden");
     activeWrap.classList.add("hidden");
 
-    document.getElementById("npInviteTag").textContent = `STRANGER PUT ON ${sourceShortLabel(
+    const whoPrefix = activeRoom?.isGroup ? "CIRCLE PUT ON" : "STRANGER PUT ON";
+    document.getElementById("npInviteTag").textContent = `${whoPrefix} ${sourceShortLabel(
       track.sourceType
     ).toUpperCase()}`;
     document.getElementById("npInviteTitle").textContent = track.title;
@@ -4696,7 +6209,7 @@ function attachSwipeAndDoubleTapReply(rowEl, msg) {
   rowEl.addEventListener("touchcancel", resetSwipe, { passive: true });
 }
 
-function buildReplyContextNode(msg, containerScope) {
+function buildReplyContextNode(msg, containerScope, isGroupContext = false) {
   if (!msg.replyTo || !msg.replyTo.text) return null;
   const wrap = document.createElement("div");
   wrap.className = "msg-reply-context";
@@ -4708,10 +6221,23 @@ function buildReplyContextNode(msg, containerScope) {
       ? msg.replyTo.senderId === prefs.anonId
       : false;
 
+  const quotedAuthor = isGroupContext
+    ? msg.replyTo.senderAlias || resolveGroupSenderAlias(msg.replyTo.senderId, "Member")
+    : "Stranger";
+  const msgAuthor = isGroupContext
+    ? msg.senderAlias || resolveGroupSenderAlias(msg.senderId, "Member")
+    : "Stranger";
+
   if (msg.isMine) {
-    caption.textContent = quotedMine ? "You replied to yourself" : "You replied to Stranger";
+    caption.textContent = quotedMine
+      ? "You replied to yourself"
+      : `You replied to ${quotedAuthor}`;
   } else {
-    caption.textContent = quotedMine ? "Stranger replied to you" : "Stranger replied";
+    caption.textContent = quotedMine
+      ? `${msgAuthor} replied to you`
+      : isGroupContext
+      ? `${msgAuthor} replied to ${quotedAuthor}`
+      : "Stranger replied";
   }
 
   const pill = document.createElement("div");
@@ -4725,14 +6251,15 @@ function buildReplyContextNode(msg, containerScope) {
   return wrap;
 }
 
-function buildInstagramReceiptNode(statusType) {
+function buildInstagramReceiptNode(receiptInfo) {
+  const isSeen = receiptInfo && receiptInfo.type === "SEEN";
   const rec = document.createElement("div");
-  rec.className = `ig-receipt ${statusType === "SEEN" ? "seen" : "sent"}`;
-  if (statusType === "SEEN") {
+  rec.className = `ig-receipt ${isSeen ? "seen" : "sent"}`;
+  if (isSeen) {
     rec.innerHTML = `<svg class="ig-receipt-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
     const txt = document.createElement("span");
     txt.className = "ig-receipt-text";
-    txt.textContent = formatInstagramSeenLabel(peerSeenAtMs);
+    txt.textContent = receiptInfo.label || formatInstagramSeenLabel(peerSeenAtMs);
     rec.appendChild(txt);
   } else {
     const txt = document.createElement("span");
@@ -4743,7 +6270,66 @@ function buildInstagramReceiptNode(statusType) {
   return rec;
 }
 
-function buildMessageDomNode(msg, inLiveChat = true, receiptStatus = null, containerScope = null) {
+function appendFormattedMessageText(targetEl, rawText, isGroupContext) {
+  const text = String(rawText || "");
+  if (!isGroupContext || !text.includes("@")) {
+    targetEl.textContent = text;
+    return;
+  }
+  const knownAliases = new Set([myGroupAlias()]);
+  if (activeRoom?.isGroup) {
+    for (const m of activeRoom.members.values()) {
+      if (m.alias) knownAliases.add(m.alias);
+    }
+  }
+  for (const m of activeMessages) {
+    if (m.senderAlias) knownAliases.add(m.senderAlias);
+  }
+  const sortedAliases = Array.from(knownAliases)
+    .filter((a) => a.length > 0)
+    .sort((a, b) => b.length - a.length);
+
+  if (sortedAliases.length === 0) {
+    targetEl.textContent = text;
+    return;
+  }
+
+  const escaped = sortedAliases.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const regex = new RegExp(`(@(?:${escaped.join("|")}))(?![\\w])`, "gi");
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      targetEl.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const span = document.createElement("span");
+    span.className = "mention-token";
+    span.textContent = match[1];
+    targetEl.appendChild(span);
+    lastIndex = match.index + match[1].length;
+  }
+  if (lastIndex < text.length) {
+    targetEl.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function buildMessageDomNode(
+  msg,
+  inLiveChat = true,
+  receiptInfo = null,
+  containerScope = null,
+  options = {}
+) {
+  const isGroupContext = Boolean(options.isGroupContext);
+  const showSenderHeader = Boolean(options.showSenderHeader);
+
+  if (msg.kind === "SYSTEM") {
+    const sys = document.createElement("div");
+    sys.className = "sys-note";
+    sys.textContent = msg.text;
+    return sys;
+  }
+
   let specialCard = null;
   if (msg.kind === "BLIND_CARD") {
     specialCard = buildRevealedBlindCardNode(msg.text);
@@ -4760,14 +6346,50 @@ function buildMessageDomNode(msg, inLiveChat = true, receiptStatus = null, conta
     return specialCard;
   }
 
+  const mentionedMe =
+    isGroupContext &&
+    !msg.isMine &&
+    ((Array.isArray(msg.mentions) && msg.mentions.includes(prefs.anonId)) ||
+      String(msg.text || "").toLowerCase().includes(`@${myGroupAlias().toLowerCase()}`));
+
   const row = document.createElement("div");
-  row.className = `msg-row ${msg.isMine ? "mine" : "theirs"}`;
+  row.className = `msg-row ${msg.isMine ? "mine" : "theirs"}${mentionedMe ? " mentioned-me" : ""}`;
   if (msg.id) row.dataset.msgId = msg.id;
 
   const stack = document.createElement("div");
   stack.className = "msg-stack";
 
-  const replyCtx = buildReplyContextNode(msg, containerScope);
+  if (isGroupContext && !msg.isMine && showSenderHeader) {
+    const hue = Number.isFinite(msg.senderColorIndex)
+      ? Math.abs(msg.senderColorIndex) % 8
+      : colorIndexForAnonId(msg.senderId);
+    const alias = resolveGroupSenderAlias(msg.senderId, msg.senderAlias);
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = `msg-sender-header member-hue-${hue}`;
+    const dot = document.createElement("span");
+    dot.className = `member-color-dot member-dot-${hue}`;
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = alias;
+    headerBtn.append(dot, nameSpan);
+
+    if (inLiveChat && activeRoom?.isGroup && activeRoom.hostId === msg.senderId) {
+      const hostTag = document.createElement("span");
+      hostTag.className = "msg-host-tag";
+      hostTag.textContent = "HOST";
+      headerBtn.appendChild(hostTag);
+    }
+
+    if (inLiveChat && activeRoom?.isGroup) {
+      headerBtn.title = `Mention @${alias}`;
+      headerBtn.onclick = () => {
+        insertMentionIntoInput({ anonId: msg.senderId, alias });
+      };
+    }
+    stack.appendChild(headerBtn);
+  }
+
+  const replyCtx = buildReplyContextNode(msg, containerScope, isGroupContext);
   if (replyCtx) {
     stack.appendChild(replyCtx);
   }
@@ -4792,7 +6414,7 @@ function buildMessageDomNode(msg, inLiveChat = true, receiptStatus = null, conta
   } else {
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble";
-    bubble.textContent = msg.text;
+    appendFormattedMessageText(bubble, msg.text, isGroupContext);
     bubbleWrap.appendChild(bubble);
   }
 
@@ -4803,91 +6425,160 @@ function buildMessageDomNode(msg, inLiveChat = true, receiptStatus = null, conta
 
   stack.appendChild(bubbleWrap);
 
-  if (inLiveChat && msg.isMine && receiptStatus) {
-    stack.appendChild(buildInstagramReceiptNode(receiptStatus));
+  if (inLiveChat && msg.isMine && receiptInfo) {
+    stack.appendChild(buildInstagramReceiptNode(receiptInfo));
   }
 
   row.appendChild(stack);
   return row;
 }
 
-function renderMessageNodes(container, messages, includeIntroBanner) {
+function renderMessageNodes(container, messages, includeIntroBanner, isGroupContext = false) {
   container.replaceChildren();
   if (includeIntroBanner) {
     const sys = document.createElement("div");
     sys.className = "sys-note";
     sys.textContent =
-      "Connected anonymously. Tap + to listen to music together, play blind cards, sketch live, or tune soundscapes.";
+      "Connected anonymously. Tap + to listen to music together, play games, sketch live, or tune soundscapes.";
     container.appendChild(sys);
   }
+  let prevSpeakerId = null;
   for (const msg of messages) {
-    container.appendChild(buildMessageDomNode(msg, includeIntroBanner, null, container));
+    const showSenderHeader =
+      isGroupContext && !msg.isMine && msg.kind !== "SYSTEM" && msg.senderId !== prevSpeakerId;
+    if (msg.kind !== "SYSTEM") {
+      prevSpeakerId = msg.isMine ? prefs.anonId : msg.senderId;
+    } else {
+      prevSpeakerId = null;
+    }
+    container.appendChild(
+      buildMessageDomNode(msg, includeIntroBanner, null, container, {
+        isGroupContext,
+        showSenderHeader,
+      })
+    );
   }
 }
 
 function renderChatMessages() {
   const list = document.getElementById("messagesList");
   list.replaceChildren();
+  const isGroup = Boolean(activeRoom?.isGroup);
 
   const sys = document.createElement("div");
   sys.className = "sys-note";
-  sys.textContent =
-    "Connected anonymously. Swipe or tap ↩ on any message to reply, or tap + to listen to music together.";
+  sys.textContent = isGroup
+    ? "Encrypted group circle. Swipe or tap ↩ to reply, tap a name or type @ to mention, or tap + for shared music & games."
+    : "Connected anonymously. Swipe or tap ↩ on any message to reply, or tap + to listen to music together.";
   list.appendChild(sys);
+
+  // Filter out locally muted group members
+  const visibleMessages = isGroup
+    ? activeMessages.filter((m) => m.isMine || m.kind === "SYSTEM" || !activeRoom.mutedPeerIds.has(m.senderId))
+    : activeMessages;
 
   // Compute Instagram-style Sent / Seen target message IDs for outgoing messages
   let lastMineId = null;
   let lastSeenMineId = null;
-  for (const m of activeMessages) {
+  let groupSeenNamesForLastSeen = [];
+
+  for (const m of visibleMessages) {
     if (!m.isMine) continue;
-    if (["BLIND_CARD", "TRUST_CAPSULE", "NAPKIN_SKETCH", "SHARED_TRACK"].includes(m.kind)) {
+    if (["BLIND_CARD", "TRUST_CAPSULE", "NAPKIN_SKETCH", "SHARED_TRACK", "SYSTEM"].includes(m.kind)) {
       continue;
     }
     lastMineId = m.id;
-    const isSeen =
-      (peerLastSeenTs > 0 && Number(m.ts || 0) <= peerLastSeenTs) ||
-      (peerLastSeenMsgId && m.id === peerLastSeenMsgId);
-    if (isSeen) {
-      lastSeenMineId = m.id;
+    if (isGroup) {
+      const seenBy = [];
+      for (const [peerId, sInfo] of groupSeenByPeer.entries()) {
+        if (peerId === prefs.anonId) continue;
+        if (Number(sInfo.seenUpToTs || 0) >= Number(m.ts || 0)) {
+          seenBy.push(resolveGroupSenderAlias(peerId, sInfo.alias));
+        }
+      }
+      if (seenBy.length > 0) {
+        lastSeenMineId = m.id;
+        groupSeenNamesForLastSeen = seenBy;
+      }
+    } else {
+      const isSeen =
+        (peerLastSeenTs > 0 && Number(m.ts || 0) <= peerLastSeenTs) ||
+        (peerLastSeenMsgId && m.id === peerLastSeenMsgId);
+      if (isSeen) {
+        lastSeenMineId = m.id;
+      }
     }
   }
 
   // Merge live messages + unrevealed blind cards + locked trust capsules chronologically
   const timeline = [];
-  for (const m of activeMessages) {
+  for (const m of visibleMessages) {
     timeline.push({ ts: m.ts || 0, kind: "MSG", data: m });
   }
-  for (const bc of activeBlindCards) {
-    if (!bc.archived && !(bc.myAnswerPlain && bc.peerAnswerPlain)) {
-      timeline.push({ ts: bc.ts || 0, kind: "PENDING_BC", data: bc });
+  if (!isGroup) {
+    for (const bc of activeBlindCards) {
+      if (!bc.archived && !(bc.myAnswerPlain && bc.peerAnswerPlain)) {
+        timeline.push({ ts: bc.ts || 0, kind: "PENDING_BC", data: bc });
+      }
     }
-  }
-  for (const cap of activeTrustCapsules) {
-    if (!cap.archived && !(cap.myNotePlain && cap.peerNotePlain)) {
-      timeline.push({ ts: cap.ts || 0, kind: "PENDING_CAP", data: cap });
+    for (const cap of activeTrustCapsules) {
+      if (!cap.archived && !(cap.myNotePlain && cap.peerNotePlain)) {
+        timeline.push({ ts: cap.ts || 0, kind: "PENDING_CAP", data: cap });
+      }
     }
   }
   timeline.sort((a, b) => a.ts - b.ts);
 
+  let prevSpeakerId = null;
   for (const item of timeline) {
     if (item.kind === "MSG") {
-      let receipt = null;
-      if (item.data.isMine && item.data.id) {
-        if (item.data.id === lastSeenMineId) {
-          receipt = "SEEN";
-        } else if (item.data.id === lastMineId) {
-          receipt = "SENT";
+      const msg = item.data;
+      let receiptInfo = null;
+      if (msg.isMine && msg.id) {
+        if (msg.id === lastSeenMineId) {
+          receiptInfo = {
+            type: "SEEN",
+            label: isGroup
+              ? formatGroupSeenLabel(groupSeenNamesForLastSeen)
+              : formatInstagramSeenLabel(peerSeenAtMs),
+          };
+        } else if (msg.id === lastMineId) {
+          receiptInfo = { type: "SENT" };
         }
       }
-      list.appendChild(buildMessageDomNode(item.data, true, receipt, list));
+      const showSenderHeader =
+        isGroup && !msg.isMine && msg.kind !== "SYSTEM" && msg.senderId !== prevSpeakerId;
+      if (msg.kind !== "SYSTEM") {
+        prevSpeakerId = msg.isMine ? prefs.anonId : msg.senderId;
+      } else {
+        prevSpeakerId = null;
+      }
+      list.appendChild(
+        buildMessageDomNode(msg, true, receiptInfo, list, {
+          isGroupContext: isGroup,
+          showSenderHeader,
+        })
+      );
     } else if (item.kind === "PENDING_BC") {
+      prevSpeakerId = null;
       list.appendChild(buildPendingBlindCardNode(item.data));
     } else if (item.kind === "PENDING_CAP") {
+      prevSpeakerId = null;
       list.appendChild(buildPendingCapsuleNode(item.data));
     }
   }
 
-  if (isStrangerTyping) {
+  if (isGroup && groupTypingPeers.size > 0) {
+    const names = Array.from(groupTypingPeers.values()).map((t) => t.alias);
+    const row = document.createElement("div");
+    row.className = "msg-row theirs";
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+    bubble.textContent =
+      names.length === 1 ? `${names[0]} is typing…` : `${names.slice(0, 2).join(", ")} typing…`;
+    row.appendChild(bubble);
+    list.appendChild(row);
+  } else if (!isGroup && isStrangerTyping) {
     const row = document.createElement("div");
     row.className = "msg-row theirs";
     const bubble = document.createElement("div");
@@ -4998,7 +6689,7 @@ function renderVaultList() {
     const desc = document.createElement("small");
     desc.className = "muted";
     desc.textContent =
-      "Past chats, revealed blind cards, unlocked capsules, and pinned sketches appear here automatically.";
+      "Past 1-on-1 & group circle chats, shared songs, and pinned sketches appear here automatically.";
     empty.append(title, desc);
     listPane.appendChild(empty);
     return;
@@ -5010,9 +6701,21 @@ function renderVaultList() {
 
     const top = document.createElement("div");
     top.className = "row-between";
+    const leftCluster = document.createElement("div");
+    leftCluster.className = "live-cluster";
+    if (sess.isGroup) {
+      const gTag = document.createElement("span");
+      gTag.className = "vault-group-tag";
+      gTag.textContent = "GROUP";
+      leftCluster.appendChild(gTag);
+    }
     const badge = document.createElement("span");
     badge.className = "mono-accent";
-    badge.textContent = `#${sess.returnCode} · ${TOPIC_LABELS[sess.topic] || "Open"}`;
+    badge.textContent = sess.isGroup && sess.groupTitle
+      ? `${sess.groupTitle} · #${sess.returnCode}`
+      : `#${sess.returnCode} · ${TOPIC_LABELS[sess.topic] || "Open"}`;
+    leftCluster.appendChild(badge);
+
     const dateEl = document.createElement("small");
     dateEl.className = "muted";
     dateEl.textContent = new Date(sess.updatedAt || Date.now()).toLocaleString([], {
@@ -5021,7 +6724,7 @@ function renderVaultList() {
       hour: "2-digit",
       minute: "2-digit",
     });
-    top.append(badge, dateEl);
+    top.append(leftCluster, dateEl);
 
     const preview = document.createElement("div");
     preview.style.fontSize = "0.9rem";
@@ -5030,7 +6733,8 @@ function renderVaultList() {
 
     const meta = document.createElement("small");
     meta.className = "muted";
-    meta.textContent = `${sess.messageCount || 0} msgs · ${formatDuration(sess.durationSeconds || 0)}`;
+    const memberNote = sess.isGroup ? ` · peak ${sess.peakMembers || 1} members` : "";
+    meta.textContent = `${sess.messageCount || 0} msgs · ${formatDuration(sess.durationSeconds || 0)}${memberNote}`;
 
     row.append(top, preview, meta);
     row.onclick = async () => {
@@ -5047,12 +6751,23 @@ async function openVaultDetail(sess) {
   document.getElementById("vaultListHeader").classList.add("hidden");
   document.getElementById("vaultSessionsPane").classList.add("hidden");
   document.getElementById("vaultDetailPane").classList.remove("hidden");
-  document.getElementById("vaultHeaderTitle").textContent = `Stranger · #${sess.returnCode}`;
-  document.getElementById("vaultHeaderSub").textContent = `${TOPIC_LABELS[sess.topic] || "Open"} · Saved on browser`;
+  document.getElementById("vaultHeaderTitle").textContent = sess.isGroup
+    ? `${sess.groupTitle || "Circle"} · #${sess.returnCode}`
+    : `Stranger · #${sess.returnCode}`;
+  document.getElementById("vaultHeaderSub").textContent = sess.isGroup
+    ? `Group circle · ${TOPIC_LABELS[sess.topic] || "Open"} · Saved on browser`
+    : `${TOPIC_LABELS[sess.topic] || "Open"} · Saved on browser`;
+
+  const reconnBtn = document.getElementById("vaultReconnectBtn");
+  if (reconnBtn) {
+    reconnBtn.textContent = sess.isGroup
+      ? `Rejoin circle #${sess.returnCode}`
+      : "Reconnect using this code";
+  }
 
   const msgs = await vault.getMessagesForRoom(sess.roomId);
   const threadBox = document.getElementById("vaultThreadMessages");
-  renderMessageNodes(threadBox, msgs, false);
+  renderMessageNodes(threadBox, msgs, false, Boolean(sess.isGroup));
   threadBox.scrollTop = threadBox.scrollHeight;
 }
 
@@ -5122,13 +6837,254 @@ function syncLobbyControls() {
   if (activeVaultSession) openVaultDetail(activeVaultSession);
 }
 
+function renderGroupsHub() {
+  const input = document.getElementById("groupAliasInput");
+  const clearBtn = document.getElementById("clearGroupAliasBtn");
+  const previewText = document.getElementById("groupAliasPreviewText");
+  const dot = document.getElementById("groupAliasDot");
+
+  const hasCustom = Boolean(prefs.nickname);
+  if (input && document.activeElement !== input) {
+    input.value = prefs.nickname || "";
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !hasCustom);
+  }
+  const hue = myGroupColorIndex();
+  if (dot) {
+    dot.className = `member-color-dot member-dot-${hue}`;
+  }
+  if (previewText) {
+    previewText.textContent = hasCustom
+      ? myGroupAlias()
+      : `${autoAliasForAnonId(prefs.anonId)} (auto)`;
+  }
+  renderPublicGroupsDirectory();
+}
+
+function renderPublicGroupsDirectory() {
+  const listEl = document.getElementById("publicGroupsList");
+  const countEl = document.getElementById("publicGroupsCountBadge");
+  if (!listEl || !countEl) return;
+
+  const items = Array.from(publicGroupsDirectory.values()).sort((a, b) => {
+    const aOpen = a.memberCount < a.maxMembers ? 1 : 0;
+    const bOpen = b.memberCount < b.maxMembers ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+    return b.memberCount - a.memberCount;
+  });
+
+  countEl.textContent = `${items.length} active`;
+  listEl.replaceChildren();
+
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const strong = document.createElement("strong");
+    strong.textContent = "No public circles broadcasting right now";
+    const sub = document.createElement("small");
+    sub.className = "muted";
+    sub.textContent =
+      "Tap Quick-join or Create a circle above — anyone on Web or Android can drop in within seconds.";
+    empty.append(strong, sub);
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const isFull = item.memberCount >= item.maxMembers;
+    const card = document.createElement("div");
+    card.className = "group-dir-card";
+
+    const top = document.createElement("div");
+    top.className = "group-dir-top";
+
+    const titleCol = document.createElement("div");
+    const titleEl = document.createElement("strong");
+    titleEl.className = "group-dir-title";
+    titleEl.textContent = item.title;
+    const codeSpan = document.createElement("div");
+    codeSpan.className = "mono-note";
+    codeSpan.textContent = `#${item.groupCode} · Host: ${item.hostAlias}`;
+    titleCol.append(titleEl, codeSpan);
+
+    const capBadge = document.createElement("span");
+    capBadge.className = `group-cap-pill${isFull ? " full" : ""}`;
+    capBadge.textContent = `${item.memberCount}/${item.maxMembers}`;
+
+    top.append(titleCol, capBadge);
+
+    const bottom = document.createElement("div");
+    bottom.className = "group-dir-bottom";
+
+    const tagsWrap = document.createElement("div");
+    tagsWrap.className = "group-dir-tags";
+
+    const topicPill = document.createElement("span");
+    topicPill.className = "group-meta-tag";
+    topicPill.textContent = TOPIC_LABELS[item.topic] || "Open";
+    tagsWrap.appendChild(topicPill);
+
+    const langPill = document.createElement("span");
+    langPill.className = "group-meta-tag";
+    langPill.textContent = LANG_LABELS[item.language] || "বাংলা / EN";
+    tagsWrap.appendChild(langPill);
+
+    if (item.activeMusicTitle) {
+      const musicPill = document.createElement("span");
+      musicPill.className = "group-meta-tag live-tag";
+      musicPill.textContent = `♫ ${item.activeMusicTitle.slice(0, 24)}`;
+      tagsWrap.appendChild(musicPill);
+    } else if (item.activeGame && MINI_GAMES[item.activeGame]) {
+      const gamePill = document.createElement("span");
+      gamePill.className = "group-meta-tag live-tag";
+      gamePill.textContent = MINI_GAMES[item.activeGame].title;
+      tagsWrap.appendChild(gamePill);
+    }
+
+    const joinBtn = document.createElement("button");
+    joinBtn.type = "button";
+    joinBtn.className = isFull ? "outline-btn-sm" : "np-join-btn";
+    joinBtn.disabled = isFull;
+    joinBtn.textContent = isFull ? "Full" : "Join";
+    joinBtn.onclick = () => requestJoinPublicGroup(item, false);
+
+    bottom.append(tagsWrap, joinBtn);
+    card.append(top, bottom);
+    listEl.appendChild(card);
+  }
+}
+
+function renderCreateGroupModal() {
+  document.querySelectorAll("#createGroupVisibility .seg-btn").forEach((btn) => {
+    const pub = btn.dataset.vis === "PUBLIC";
+    btn.classList.toggle("selected", pub === createGroupFormState.isPublic);
+  });
+  const slider = document.getElementById("createGroupMaxInput");
+  const maxLbl = document.getElementById("createGroupMaxLabel");
+  if (slider) slider.value = String(createGroupFormState.maxMembers);
+  if (maxLbl) maxLbl.textContent = `${createGroupFormState.maxMembers} people`;
+
+  document.querySelectorAll("#createGroupTopicOptions .topic-tile").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.gtopic === createGroupFormState.topic);
+  });
+}
+
+function renderGroupMembersModal() {
+  if (!activeRoom?.isGroup) return;
+  document.getElementById("groupModalTitle").textContent = activeRoom.title;
+  document.getElementById("groupModalSub").textContent = `${activeRoom.members.size}/${
+    activeRoom.maxMembers
+  } online · ${activeRoom.isPublic ? "Public directory" : "Private code only"}`;
+  document.getElementById("groupModalCode").textContent = `#${activeRoom.reconnectCode}`;
+
+  const list = document.getElementById("groupMembersList");
+  list.replaceChildren();
+
+  const members = Array.from(activeRoom.members.values()).sort((a, b) => {
+    if (a.anonId === activeRoom.hostId) return -1;
+    if (b.anonId === activeRoom.hostId) return 1;
+    return a.joinedAtMs - b.joinedAtMs;
+  });
+
+  const amIHost = activeRoom.hostId === prefs.anonId;
+  const threshold = voteKickThresholdForRoom(activeRoom);
+
+  for (const m of members) {
+    const isMe = m.anonId === prefs.anonId;
+    const isHost = m.anonId === activeRoom.hostId;
+    const hue = Number.isFinite(m.colorIndex) ? m.colorIndex % 8 : colorIndexForAnonId(m.anonId);
+
+    const row = document.createElement("div");
+    row.className = "member-roster-row";
+
+    const left = document.createElement("div");
+    left.className = "member-roster-id";
+    const dot = document.createElement("span");
+    dot.className = `member-color-dot member-dot-${hue}`;
+    const nameEl = document.createElement("strong");
+    nameEl.className = `member-hue-${hue}`;
+    nameEl.textContent = isMe ? `${myGroupAlias()} (You)` : m.alias;
+    left.append(dot, nameEl);
+
+    if (isHost) {
+      const hostBadge = document.createElement("span");
+      hostBadge.className = "msg-host-tag";
+      hostBadge.textContent = "HOST";
+      left.appendChild(hostBadge);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "member-mod-actions";
+
+    if (!isMe) {
+      const mentionBtn = document.createElement("button");
+      mentionBtn.type = "button";
+      mentionBtn.className = "mod-chip-btn";
+      mentionBtn.textContent = "@";
+      mentionBtn.title = `Mention @${m.alias}`;
+      mentionBtn.onclick = () => {
+        document.getElementById("groupMembersModal").classList.add("hidden");
+        insertMentionIntoInput(m);
+      };
+      actions.appendChild(mentionBtn);
+
+      const isMuted = activeRoom.mutedPeerIds.has(m.anonId);
+      const muteBtn = document.createElement("button");
+      muteBtn.type = "button";
+      muteBtn.className = `mod-chip-btn${isMuted ? " active" : ""}`;
+      muteBtn.textContent = isMuted ? "Unmute" : "Mute";
+      muteBtn.onclick = () => toggleMuteGroupMember(m.anonId);
+      actions.appendChild(muteBtn);
+
+      if (amIHost) {
+        const kickBtn = document.createElement("button");
+        kickBtn.type = "button";
+        kickBtn.className = "mod-chip-btn danger";
+        kickBtn.textContent = "Kick";
+        kickBtn.onclick = () => hostKickMember(m.anonId);
+        actions.appendChild(kickBtn);
+      } else if (!isHost) {
+        const voters = activeRoom.voteKicks.get(m.anonId);
+        const count = voters ? voters.size : 0;
+        const iVoted = voters ? voters.has(prefs.anonId) : false;
+        const voteBtn = document.createElement("button");
+        voteBtn.type = "button";
+        voteBtn.className = `mod-chip-btn danger${iVoted ? " active" : ""}`;
+        voteBtn.disabled = iVoted;
+        voteBtn.textContent = count > 0 ? `Vote (${count}/${threshold})` : "Vote kick";
+        voteBtn.onclick = () => voteKickMember(m.anonId);
+        actions.appendChild(voteBtn);
+      }
+
+      const repBtn = document.createElement("button");
+      repBtn.type = "button";
+      repBtn.className = "mod-chip-btn";
+      repBtn.textContent = "Block";
+      repBtn.onclick = () => {
+        document.getElementById("groupMembersModal").classList.add("hidden");
+        reportOverridePeer = { peerId: m.anonId, alias: m.alias };
+        renderReportReasons();
+        document.getElementById("reportModal").classList.remove("hidden");
+      };
+      actions.appendChild(repBtn);
+    }
+
+    row.append(left, actions);
+    list.appendChild(row);
+  }
+}
+
 function renderIcebreakerModal() {
   const inChat = Boolean(activeRoom);
+  const isGroup = Boolean(activeRoom?.isGroup);
   const headerTitle = document.getElementById("trayHeaderTitle");
   if (headerTitle) {
     headerTitle.textContent = inChat ? "Together." : "Starters.";
   }
   document.getElementById("ritualsTraySection").classList.toggle("hidden", !inChat);
+  document.getElementById("openBlindCardBtn")?.classList.toggle("hidden", isGroup);
+  document.getElementById("openTrustCapsuleBtn")?.classList.toggle("hidden", isGroup);
   syncMusicTrayIndicators();
   syncSketchIndicators();
   syncAmbientControls();
@@ -5518,9 +7474,152 @@ document.getElementById("vaultDeleteSingleBtn").onclick = async () => {
 document.getElementById("vaultReconnectBtn").onclick = () => {
   if (!activeVaultSession) return;
   const code = activeVaultSession.returnCode;
+  const wasGroup = Boolean(activeVaultSession.isGroup);
   activeVaultSession = null;
-  document.getElementById("reconnectCodeInput").value = code;
-  switchView("viewReconnect");
+  if (wasGroup) {
+    document.getElementById("joinGroupCodeInput").value = code;
+    switchView("viewGroups");
+    startJoinGroupByCode(code);
+  } else {
+    document.getElementById("reconnectCodeInput").value = code;
+    switchView("viewReconnect");
+  }
+};
+
+// Groups Hub, Create Circle Modal & Circle Members Modal Listeners
+document.getElementById("groupAliasInput").addEventListener("input", (e) => {
+  prefs.nickname = sanitizeNickname(e.target.value);
+  savePrefs();
+  renderGroupsHub();
+});
+
+document.getElementById("clearGroupAliasBtn").onclick = () => {
+  prefs.nickname = "";
+  savePrefs();
+  const input = document.getElementById("groupAliasInput");
+  if (input) input.value = "";
+  renderGroupsHub();
+  showToast(`Switched to auto alias: ${myGroupAlias()}`);
+};
+
+document.getElementById("quickJoinGroupBtn").onclick = () => startQuickJoinGroup();
+
+document.getElementById("openCreateGroupModalBtn").onclick = () => {
+  createGroupFormState.topic = prefs.topic || "ANY";
+  renderCreateGroupModal();
+  document.getElementById("createGroupModal").classList.remove("hidden");
+  document.getElementById("createGroupTitleInput")?.focus();
+};
+
+document.getElementById("closeCreateGroupModalBtn").onclick = () =>
+  document.getElementById("createGroupModal").classList.add("hidden");
+
+document.querySelectorAll("#groupTitlePresets .quick-tag-btn").forEach((btn) => {
+  btn.onclick = () => {
+    const input = document.getElementById("createGroupTitleInput");
+    if (input) input.value = btn.dataset.gtitle || "";
+  };
+});
+
+document.querySelectorAll("#createGroupVisibility .seg-btn").forEach((btn) => {
+  btn.onclick = () => {
+    createGroupFormState.isPublic = btn.dataset.vis === "PUBLIC";
+    renderCreateGroupModal();
+  };
+});
+
+document.getElementById("groupCapMinusBtn").onclick = () => {
+  createGroupFormState.maxMembers = Math.max(3, createGroupFormState.maxMembers - 1);
+  renderCreateGroupModal();
+};
+
+document.getElementById("groupCapPlusBtn").onclick = () => {
+  createGroupFormState.maxMembers = Math.min(12, createGroupFormState.maxMembers + 1);
+  renderCreateGroupModal();
+};
+
+document.getElementById("createGroupMaxInput").addEventListener("input", (e) => {
+  createGroupFormState.maxMembers = Math.max(3, Math.min(12, Number(e.target.value || 8)));
+  renderCreateGroupModal();
+});
+
+document.querySelectorAll("#createGroupTopicOptions .topic-tile").forEach((btn) => {
+  btn.onclick = () => {
+    createGroupFormState.topic = btn.dataset.gtopic || "ANY";
+    renderCreateGroupModal();
+  };
+});
+
+document.getElementById("confirmCreateGroupBtn").onclick = () => {
+  const titleVal = document.getElementById("createGroupTitleInput").value.trim();
+  document.getElementById("createGroupModal").classList.add("hidden");
+  createAndEnterGroupRoom({
+    title: titleVal,
+    isPublic: createGroupFormState.isPublic,
+    maxMembers: createGroupFormState.maxMembers,
+    topic: createGroupFormState.topic,
+  });
+};
+
+document.getElementById("joinGroupCodeForm").onsubmit = (e) => {
+  e.preventDefault();
+  const code = document.getElementById("joinGroupCodeInput").value;
+  startJoinGroupByCode(code);
+};
+
+document.getElementById("roomCodeBadge").onclick = async () => {
+  if (!activeRoom?.reconnectCode) return;
+  if (activeRoom.isGroup) {
+    renderGroupMembersModal();
+    document.getElementById("groupMembersModal").classList.remove("hidden");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(activeRoom.reconnectCode);
+    showToast(`Copied code #${activeRoom.reconnectCode}`);
+  } catch {
+    showToast(`Code: #${activeRoom.reconnectCode}`);
+  }
+};
+
+document.getElementById("groupMembersBtn").onclick = () => {
+  if (!activeRoom?.isGroup) return;
+  renderGroupMembersModal();
+  document.getElementById("groupMembersModal").classList.remove("hidden");
+};
+
+document.getElementById("closeGroupMembersModalBtn").onclick = () =>
+  document.getElementById("groupMembersModal").classList.add("hidden");
+
+document.getElementById("copyGroupCodeBtn").onclick = async () => {
+  if (!activeRoom?.reconnectCode) return;
+  try {
+    await navigator.clipboard.writeText(activeRoom.reconnectCode);
+    showToast(`Room code ${activeRoom.reconnectCode} copied`);
+  } catch {
+    showToast(`Code: ${activeRoom.reconnectCode}`);
+  }
+};
+
+document.getElementById("shareGroupLinkBtn").onclick = async () => {
+  if (!activeRoom?.reconnectCode) return;
+  const inviteUrl = `https://talkstrangerss.netlify.app/?group=${activeRoom.reconnectCode}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `Join "${activeRoom.title}" on TalkStrangers`,
+        text: `Join our anonymous circle "${activeRoom.title}" with code #${activeRoom.reconnectCode}:`,
+        url: inviteUrl,
+      });
+      return;
+    } catch {}
+  }
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    showToast("Circle invite link copied");
+  } catch {
+    showToast(inviteUrl);
+  }
 };
 
 document.querySelectorAll("#regionOptions .seg-btn").forEach((btn) => {
@@ -5557,8 +7656,9 @@ document.querySelectorAll("#wallpaperOptions .topic-tile").forEach((btn) => {
 
 document.getElementById("startChatBtn").onclick = () => startLobbySearch();
 document.getElementById("cancelSearchBtn").onclick = () => {
+  const wasGroupJoin = Boolean(pendingGroupJoin || quickJoinScanTimer);
   cancelSearch();
-  switchView("viewHome");
+  switchView(wasGroupJoin ? "viewGroups" : "viewHome");
 };
 
 document.getElementById("submitReconnectBtn").onclick = () => {
@@ -5598,9 +7698,17 @@ document.getElementById("composerForm").onsubmit = (e) => {
 };
 
 document.getElementById("messageInput").addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && activeReplyTarget) {
-    e.preventDefault();
-    clearReplyTarget();
+  if (e.key === "Escape") {
+    const mentionBar = document.getElementById("mentionSuggestBar");
+    if (mentionBar && !mentionBar.classList.contains("hidden")) {
+      e.preventDefault();
+      hideMentionSuggestions();
+      return;
+    }
+    if (activeReplyTarget) {
+      e.preventDefault();
+      clearReplyTarget();
+    }
   }
 });
 
@@ -5620,6 +7728,8 @@ document.getElementById("messageInput").addEventListener("input", (e) => {
   } else {
     box.classList.add("hidden");
   }
+
+  updateMentionSuggestionsFromInput();
 
   if (!activeRoom) return;
   const hasText = val.trim().length > 0;
@@ -5670,15 +7780,29 @@ document.getElementById("copyReturnCodeBtn").onclick = async () => {
     showToast(`Code: ${endedSummary.returnCode}`);
   }
 };
-document.getElementById("endedNextBtn").onclick = () => startLobbySearch();
+document.getElementById("endedNextBtn").onclick = () => {
+  if (endedSummary?.isGroup) startQuickJoinGroup();
+  else startLobbySearch();
+};
 document.getElementById("endedOpenVaultBtn").onclick = () => openVaultView(endedSummary?.roomId || null);
 document.getElementById("endedReconnectBtn").onclick = () => {
+  if (endedSummary?.isGroup) {
+    if (endedSummary.returnCode) {
+      document.getElementById("joinGroupCodeInput").value = endedSummary.returnCode;
+      switchView("viewGroups");
+      startJoinGroupByCode(endedSummary.returnCode);
+    } else {
+      switchView("viewGroups");
+    }
+    return;
+  }
   if (endedSummary?.returnCode) {
     document.getElementById("reconnectCodeInput").value = endedSummary.returnCode;
   }
   switchView("viewReconnect");
 };
-document.getElementById("endedHomeBtn").onclick = () => switchView("viewHome");
+document.getElementById("endedHomeBtn").onclick = () =>
+  switchView(endedSummary?.isGroup ? "viewGroups" : "viewHome");
 
 // [+] Ritual Tray & Icebreaker sheet
 document.getElementById("openIcebreakersLobbyBtn").onclick = () => {
@@ -5852,27 +7976,49 @@ document.getElementById("npSwitchTrackBtn").onclick = () => openMusicDeckModal()
 
 // Report sheet
 document.getElementById("reportChatBtn").onclick = () => {
+  if (activeRoom?.isGroup) {
+    renderGroupMembersModal();
+    document.getElementById("groupMembersModal").classList.remove("hidden");
+    showToast("Select a circle member to mute, vote-kick, or block");
+    return;
+  }
+  reportOverridePeer = null;
   renderReportReasons();
   document.getElementById("reportModal").classList.remove("hidden");
 };
 document.getElementById("endedReportBtn").onclick = () => {
+  reportOverridePeer = null;
   renderReportReasons();
   document.getElementById("reportModal").classList.remove("hidden");
 };
-document.getElementById("closeReportModalBtn").onclick = () =>
+document.getElementById("closeReportModalBtn").onclick = () => {
+  reportOverridePeer = null;
   document.getElementById("reportModal").classList.add("hidden");
+};
 
 document.getElementById("confirmReportBtn").onclick = () => {
   document.getElementById("reportModal").classList.add("hidden");
-  const peerId = activeRoom?.peerId || endedSummary?.peerId;
+  const override = reportOverridePeer;
+  reportOverridePeer = null;
+  const peerId = override?.peerId || activeRoom?.peerId || endedSummary?.peerId;
   const alsoBlock = document.getElementById("reportAlsoBlockCheck").checked;
   if (peerId && !prefs.blockedIds.includes(peerId)) {
     prefs.blockedIds = [...prefs.blockedIds, peerId].slice(-100);
     savePrefs();
     syncLobbyControls();
   }
+  if (override && activeRoom?.isGroup) {
+    activeRoom.mutedPeerIds.add(override.peerId);
+    if (activeRoom.hostId === prefs.anonId) {
+      hostKickMember(override.peerId);
+    } else {
+      renderChatMessages();
+    }
+    showToast(`Reported & blocked ${override.alias}`);
+    return;
+  }
   showToast("Reported & blocked on this browser");
-  if (alsoBlock && activeRoom) {
+  if (alsoBlock && activeRoom && !activeRoom.isGroup) {
     finishSession(true, true);
   }
 };

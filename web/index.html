@@ -128,7 +128,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=14" />
+  <link rel="stylesheet" href="./styles.css?v=15" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -276,11 +276,21 @@
           <div class="chat-peer-meta">
             <div class="peer-row">
               <span class="status-dot connected"></span>
-              <strong>Stranger</strong>
-              <span id="roomCodeBadge" class="mono-note">#------</span>
+              <strong id="chatPeerTitle">Stranger</strong>
+              <button type="button" id="roomCodeBadge" class="mono-note code-pill-btn" title="Copy room code">#------</button>
             </div>
             <small id="chatSubStatus">00:00 · Open</small>
           </div>
+
+          <button type="button" id="groupMembersBtn" class="group-roster-btn hidden" aria-label="Circle members and safety controls" title="Circle members">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span id="groupMembersCountText">1/8</span>
+          </button>
 
           <button type="button" id="ambientMuteBtn" class="icon-btn ambient-active-btn hidden" aria-label="Toggle room soundscape" title="Toggle soundscape">
             <svg id="iconAmbientWave" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -446,6 +456,8 @@
 
         <div id="piiWarningBox" class="pii-warning hidden"></div>
 
+        <div id="mentionSuggestBar" class="mention-suggest-bar hidden" role="listbox" aria-label="Mention a circle member"></div>
+
         <div id="replyPreviewBar" class="reply-preview-bar hidden" role="status" aria-live="polite">
           <div class="reply-preview-accent" aria-hidden="true"></div>
           <div class="reply-preview-copy">
@@ -526,6 +538,73 @@
             <button type="button" id="endedHomeBtn" class="inline-link muted-link">Back to lobby</button>
             <button type="button" id="endedReportBtn" class="inline-link danger-link">Report stranger</button>
           </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4B: GROUP CIRCLES HUB -->
+      <section id="viewGroups" class="view">
+        <div class="editorial-hero">
+          <h1>Join a circle tonight.</h1>
+          <p class="hero-bn">অপরিচিতদের ছোট আড্ডা — গান, গল্প আর রাতজাগা আলাপ।</p>
+        </div>
+
+        <div class="spec-sheet" aria-label="Group identity and entry">
+          <div class="spec-row">
+            <div class="row-between">
+              <label class="spec-label" for="groupAliasInput">Your display alias</label>
+              <span id="groupAliasPreviewChip" class="alias-preview-chip">
+                <span id="groupAliasDot" class="member-color-dot"></span>
+                <span id="groupAliasPreviewText">Auto alias</span>
+              </span>
+            </div>
+            <div class="alias-input-row">
+              <input
+                id="groupAliasInput"
+                type="text"
+                maxlength="22"
+                autocomplete="off"
+                placeholder="Optional nickname (leave blank for color alias)…"
+                class="clean-text-input"
+              />
+              <button type="button" id="clearGroupAliasBtn" class="outline-btn-sm hidden">Auto</button>
+            </div>
+          </div>
+
+          <div class="spec-row">
+            <div class="group-hero-actions">
+              <button type="button" id="quickJoinGroupBtn" class="primary-cta">
+                <span>Quick-join circle</span>
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 12h14M13 5l7 7-7 7"></path>
+                </svg>
+              </button>
+              <button type="button" id="openCreateGroupModalBtn" class="outline-btn full-w">Create a circle (up to 12)</button>
+            </div>
+          </div>
+
+          <div class="spec-row">
+            <label class="spec-label" for="joinGroupCodeInput">Have a private or shared room code?</label>
+            <form id="joinGroupCodeForm" class="group-code-join-row">
+              <input
+                id="joinGroupCodeInput"
+                type="text"
+                maxlength="6"
+                autocomplete="off"
+                autocapitalize="characters"
+                placeholder="6-CHAR CODE"
+                class="mono-code-input compact-code-input"
+              />
+              <button type="submit" id="joinGroupCodeBtn" class="music-submit-btn">Join</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="row-between">
+            <span class="spec-label">Live public circles</span>
+            <span id="publicGroupsCountBadge" class="mono-note">0 active</span>
+          </div>
+          <div id="publicGroupsList" class="group-directory-list"></div>
         </div>
       </section>
 
@@ -688,6 +767,15 @@
           <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path>
         </svg>
         <span>Talk</span>
+      </button>
+      <button type="button" class="nav-tab" data-nav="viewGroups" id="openGroupsBtn">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
+        <span id="navGroupsLabel">Groups</span>
       </button>
       <button type="button" class="nav-tab" data-nav="viewReconnect" id="openReconnectBtn">
         <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -995,6 +1083,102 @@
     </div>
   </div>
 
+  <!-- SHEET: CREATE GROUP CIRCLE -->
+  <div id="createGroupModal" class="modal-backdrop hidden">
+    <div class="modal-sheet" role="dialog" aria-label="Create group circle">
+      <div class="modal-header">
+        <div>
+          <h3 class="serif-sheet-title">Create a Circle</h3>
+          <small class="muted">Host an encrypted live room for Web &amp; Android strangers.</small>
+        </div>
+        <button type="button" id="closeCreateGroupModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <div class="field-block">
+        <label class="spec-label" for="createGroupTitleInput">Circle title</label>
+        <input
+          id="createGroupTitleInput"
+          type="text"
+          maxlength="48"
+          autocomplete="off"
+          placeholder="e.g. Late Night Chai &amp; Rain…"
+          class="clean-text-input"
+        />
+        <div class="quick-tag-strip" id="groupTitlePresets">
+          <button type="button" class="quick-tag-btn" data-gtitle="Late Night Tong">Late Night Tong</button>
+          <button type="button" class="quick-tag-btn" data-gtitle="Rain &amp; Lofi">Rain &amp; Lofi</button>
+          <button type="button" class="quick-tag-btn" data-gtitle="Bangla Adda">Bangla Adda</button>
+          <button type="button" class="quick-tag-btn" data-gtitle="Midnight Advice">Midnight Advice</button>
+        </div>
+      </div>
+
+      <div class="field-block">
+        <span class="spec-label">Visibility</span>
+        <div class="segmented" id="createGroupVisibility" role="radiogroup" aria-label="Circle visibility">
+          <button type="button" class="seg-btn selected" data-vis="PUBLIC">Public Directory</button>
+          <button type="button" class="seg-btn" data-vis="PRIVATE">Private Code Only</button>
+        </div>
+      </div>
+
+      <div class="field-block">
+        <div class="row-between">
+          <label class="spec-label" for="createGroupMaxInput">Maximum members</label>
+          <span id="createGroupMaxLabel" class="mono-accent">8 people</span>
+        </div>
+        <div class="capacity-stepper-row">
+          <button type="button" id="groupCapMinusBtn" class="outline-btn-sm" aria-label="Decrease max members">−</button>
+          <input id="createGroupMaxInput" type="range" min="3" max="12" step="1" value="8" class="capacity-slider" />
+          <button type="button" id="groupCapPlusBtn" class="outline-btn-sm" aria-label="Increase max members">+</button>
+        </div>
+      </div>
+
+      <div class="field-block">
+        <span class="spec-label">Topic</span>
+        <div class="topic-grid" id="createGroupTopicOptions" role="radiogroup" aria-label="Circle topic">
+          <button type="button" class="topic-tile selected" data-gtopic="ANY">Open</button>
+          <button type="button" class="topic-tile" data-gtopic="NIGHT_OWL">Late Night</button>
+          <button type="button" class="topic-tile" data-gtopic="CHAI_TALK">Chai Talk</button>
+          <button type="button" class="topic-tile" data-gtopic="ADVICE">Advice</button>
+          <button type="button" class="topic-tile" data-gtopic="GAMES">Games</button>
+          <button type="button" class="topic-tile" data-gtopic="MUSIC">Music</button>
+        </div>
+      </div>
+
+      <button type="button" id="confirmCreateGroupBtn" class="primary-cta full-w center-cta">Create &amp; enter circle</button>
+    </div>
+  </div>
+
+  <!-- SHEET: GROUP MEMBERS, SHARE CODE & MODERATION -->
+  <div id="groupMembersModal" class="modal-backdrop hidden">
+    <div class="modal-sheet" role="dialog" aria-label="Circle members and safety controls">
+      <div class="modal-header">
+        <div>
+          <h3 id="groupModalTitle" class="serif-sheet-title">Circle Members</h3>
+          <small id="groupModalSub" class="muted">Encrypted live group room</small>
+        </div>
+        <button type="button" id="closeGroupMembersModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <div class="group-invite-ticket">
+        <div>
+          <span class="spec-label">Shareable Room Code</span>
+          <div id="groupModalCode" class="group-code-display">#------</div>
+        </div>
+        <div class="group-invite-btns">
+          <button type="button" id="copyGroupCodeBtn" class="outline-btn-sm">Copy code</button>
+          <button type="button" id="shareGroupLinkBtn" class="outline-btn-sm accent-border-btn">Invite link</button>
+        </div>
+      </div>
+
+      <div class="row-between">
+        <span class="spec-label">Active in room</span>
+        <small id="groupModHintText" class="muted">Tap @ to mention · Vote-kick or mute anytime</small>
+      </div>
+
+      <div id="groupMembersList" class="hairline-list scroll-pane"></div>
+    </div>
+  </div>
+
   <!-- SHEET: REPORT & BLOCK -->
   <div id="reportModal" class="modal-backdrop hidden">
     <div class="modal-sheet" role="dialog" aria-label="Report stranger">
@@ -1019,11 +1203,11 @@
 
   <noscript>
     <section aria-label="TalkStrangers overview" style="padding:24px;max-width:600px;margin:0 auto;">
-      <h2>TalkStrangers — Free Anonymous 1-on-1 Stranger Chat &amp; Shared Music Room</h2>
-      <p>TalkStrangers (https://talkstrangerss.netlify.app/) lets you talk to strangers anonymously 1-on-1 in Bangla and English with zero signup, listen to full songs together, sketch live, and reconnect by Return Code. Enable JavaScript to start chatting.</p>
+      <h2>TalkStrangers — Free Anonymous 1-on-1 &amp; Group Stranger Chat</h2>
+      <p>TalkStrangers (https://talkstrangerss.netlify.app/) lets you talk to strangers anonymously 1-on-1 or in live group circles in Bangla and English with zero signup, listen to full songs together, sketch live, and reconnect by Return Code. Enable JavaScript to start chatting.</p>
     </section>
   </noscript>
 
-  <script type="module" src="./app.js?v=14"></script>
+  <script type="module" src="./app.js?v=15"></script>
 </body>
 </html>

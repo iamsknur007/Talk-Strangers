@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -68,6 +69,7 @@ fun VaultScreen(
     onDeleteSession: (String) -> Unit,
     onShredAll: () -> Unit,
     onReconnectWithCode: (String) -> Unit,
+    onRejoinGroupWithCode: (String) -> Unit = {},
     onCopiedFeedback: () -> Unit,
 ) {
     val activeSession = remember(state.savedChats, state.selectedVaultRoomId) {
@@ -90,7 +92,13 @@ fun VaultScreen(
             isDarkTheme = state.darkMode,
             onBack = { onSelectSession(null) },
             onDelete = { onDeleteSession(activeSession.roomId) },
-            onReconnect = { onReconnectWithCode(activeSession.returnCode) },
+            onReconnect = {
+                if (activeSession.isGroup) {
+                    onRejoinGroupWithCode(activeSession.returnCode)
+                } else {
+                    onReconnectWithCode(activeSession.returnCode)
+                }
+            },
             onCopiedFeedback = onCopiedFeedback
         )
     } else {
@@ -99,7 +107,8 @@ fun VaultScreen(
             onOpenSession = { onSelectSession(it) },
             onDeleteSession = onDeleteSession,
             onShredAll = onShredAll,
-            onReconnectWithCode = onReconnectWithCode
+            onReconnectWithCode = onReconnectWithCode,
+            onRejoinGroupWithCode = onRejoinGroupWithCode
         )
     }
 }
@@ -111,6 +120,7 @@ private fun VaultSessionsListView(
     onDeleteSession: (String) -> Unit,
     onShredAll: () -> Unit,
     onReconnectWithCode: (String) -> Unit,
+    onRejoinGroupWithCode: (String) -> Unit,
 ) {
     var confirmShredAll by remember { mutableStateOf(false) }
 
@@ -213,19 +223,45 @@ private fun VaultSessionsListView(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
                                             Text(
                                                 text = "#${session.returnCode}",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                 color = MaterialTheme.colorScheme.primary
                                             )
+                                            if (session.isGroup) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "GROUP",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                text = session.topic.label,
+                                                text = if (session.isGroup)
+                                                    session.groupTitle.ifBlank { session.topic.label }
+                                                else
+                                                    session.topic.label,
                                                 style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = dateStr,
                                             style = MaterialTheme.typography.bodySmall,
@@ -251,14 +287,28 @@ private fun VaultSessionsListView(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "${session.messageCount} msgs · ${formatDuration(session.durationSeconds)}",
+                                            text = if (session.isGroup)
+                                                "${session.messageCount} msgs · ${formatDuration(session.durationSeconds)} · Peak ${session.peakMembers}"
+                                            else
+                                                "${session.messageCount} msgs · ${formatDuration(session.durationSeconds)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             if (session.returnCode.length == 6) {
-                                                TextButton(onClick = { onReconnectWithCode(session.returnCode) }) {
-                                                    Text("Reconnect", color = MaterialTheme.colorScheme.primary)
+                                                TextButton(
+                                                    onClick = {
+                                                        if (session.isGroup) {
+                                                            onRejoinGroupWithCode(session.returnCode)
+                                                        } else {
+                                                            onReconnectWithCode(session.returnCode)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = if (session.isGroup) "Rejoin" else "Reconnect",
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
                                                 }
                                             }
                                             IconButton(
@@ -355,12 +405,20 @@ private fun VaultSessionDetailView(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Stranger · #${session.returnCode}",
+                        text = if (session.isGroup)
+                            "${session.groupTitle.ifBlank { "Stranger Circle" }} · #${session.returnCode}"
+                        else
+                            "Stranger · #${session.returnCode}",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${session.topic.label} · Saved on device",
+                        text = if (session.isGroup)
+                            "${session.topic.label} · Peak ${session.peakMembers} · Saved on device"
+                        else
+                            "${session.topic.label} · Saved on device",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -390,6 +448,11 @@ private fun VaultSessionDetailView(
 
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
+            val savedAliases = remember(messages, session.isGroup) {
+                if (!session.isGroup) emptyList()
+                else messages.map { it.senderAlias }.filter { it.isNotBlank() }.distinct()
+            }
+
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -397,12 +460,22 @@ private fun VaultSessionDetailView(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                items(messages, key = { it.id }) { msg ->
+                itemsIndexed(messages, key = { _, it -> it.id }) { idx, msg ->
+                    val prev = messages.getOrNull(idx - 1)
+                    val showSenderHeader = session.isGroup &&
+                        !msg.isMine &&
+                        MessageKind.fromRaw(msg.kind) != MessageKind.SYSTEM &&
+                        (prev == null ||
+                            MessageKind.fromRaw(prev.kind) == MessageKind.SYSTEM ||
+                            prev.senderId != msg.senderId)
                     ChatBubble(
                         message = msg,
                         isMine = msg.isMine,
                         isDarkTheme = isDarkTheme,
                         currentUserId = currentUserId,
+                        isGroupChat = session.isGroup,
+                        showSenderHeader = showSenderHeader,
+                        knownAliases = savedAliases,
                         onCopyNote = { note ->
                             clipboard.setText(AnnotatedString(note))
                             onCopiedFeedback()
@@ -424,7 +497,10 @@ private fun VaultSessionDetailView(
                             .testTag("vault_detail_reconnect_button")
                     ) {
                         Text(
-                            text = "Reconnect using #${session.returnCode}",
+                            text = if (session.isGroup)
+                                "Rejoin circle #${session.returnCode}"
+                            else
+                                "Reconnect using #${session.returnCode}",
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }

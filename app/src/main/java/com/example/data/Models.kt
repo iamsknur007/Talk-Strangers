@@ -264,6 +264,7 @@ data class SharedMusicState(
     val isExpanded: Boolean = false,
     val embedErrorCode: Int? = null,
     val commandNonce: Long = 0L,
+    val listenerCount: Int = 0,
 ) {
     fun currentEstimatedPositionSec(nowMs: Long = System.currentTimeMillis()): Double {
         if (activeTrack == null) return 0.0
@@ -424,6 +425,23 @@ object RitualPayloadCodec {
     }
 
     private const val VAULT_REPLY_SENTINEL = "\u0000TS_REPLY\n"
+    private const val VAULT_META_SENTINEL = "\u0000TS_META\n"
+    private const val VAULT_GROUP_SESSION_SENTINEL = "\u0000TS_GRP\n"
+
+    data class DecodedVaultBody(
+        val text: String,
+        val replyTo: ReplyQuote? = null,
+        val senderAlias: String = "",
+        val senderColorIndex: Int = 0,
+        val mentions: List<String> = emptyList(),
+    )
+
+    data class DecodedVaultSessionPreview(
+        val preview: String,
+        val isGroup: Boolean = false,
+        val groupTitle: String = "",
+        val peakMembers: Int = 2,
+    )
 
     fun encodeVaultBody(text: String, replyTo: ReplyQuote?): String {
         if (replyTo == null || replyTo.text.isBlank()) return text
@@ -431,35 +449,257 @@ object RitualPayloadCodec {
             put("id", replyTo.id)
             put("text", replyTo.text.take(180))
             put("senderId", replyTo.senderId)
+            if (replyTo.senderAlias.isNotBlank()) {
+                put("senderAlias", replyTo.senderAlias.take(24))
+            }
         }.toString()
         return "$VAULT_REPLY_SENTINEL$header\n$text"
     }
 
     fun decodeVaultBody(raw: String): Pair<String, ReplyQuote?> {
-        if (!raw.startsWith(VAULT_REPLY_SENTINEL)) return raw to null
-        val rest = raw.removePrefix(VAULT_REPLY_SENTINEL)
+        val full = decodeVaultMessage(raw)
+        return full.text to full.replyTo
+    }
+
+    fun encodeVaultMessage(message: ChatMessage): String {
+        val hasReply = message.replyTo != null && message.replyTo.text.isNotBlank()
+        val hasGroupMeta = message.senderAlias.isNotBlank() || message.mentions.isNotEmpty()
+        if (!hasReply && !hasGroupMeta) return message.text
+        if (hasReply && !hasGroupMeta && message.replyTo?.senderAlias.isNullOrBlank()) {
+            return encodeVaultBody(message.text, message.replyTo)
+        }
+        val header = JSONObject().apply {
+            if (message.senderAlias.isNotBlank()) {
+                put("alias", message.senderAlias.take(24))
+                put("color", message.senderColorIndex.coerceIn(0, 7))
+            }
+            if (message.mentions.isNotEmpty()) {
+                val arr = JSONArray()
+                message.mentions.take(12).forEach { arr.put(it) }
+                put("mentions", arr)
+            }
+            val q = message.replyTo
+            if (q != null && q.text.isNotBlank()) {
+                put(
+                    "reply",
+                    JSONObject().apply {
+                        put("id", q.id)
+                        put("text", q.text.take(180))
+                        put("senderId", q.senderId)
+                        if (q.senderAlias.isNotBlank()) {
+                            put("senderAlias", q.senderAlias.take(24))
+                        }
+                    }
+                )
+            }
+        }.toString()
+        return "$VAULT_META_SENTINEL$header\n${message.text}"
+    }
+
+    fun decodeVaultMessage(raw: String): DecodedVaultBody {
+        if (raw.startsWith(VAULT_META_SENTINEL)) {
+            val rest = raw.removePrefix(VAULT_META_SENTINEL)
+            val nl = rest.indexOf('\n')
+            if (nl <= 0) return DecodedVaultBody(text = rest)
+            val headerStr = rest.substring(0, nl)
+            val bodyText = rest.substring(nl + 1)
+            return runCatching {
+                val j = JSONObject(headerStr)
+                val replyObj = j.optJSONObject("reply")
+                val quote = replyObj?.let { r ->
+                    val qText = r.optString("text")
+                    if (qText.isBlank()) null
+                    else ReplyQuote(
+                        id = r.optString("id"),
+                        text = qText,
+                        senderId = r.optString("senderId"),
+                        senderAlias = r.optString("senderAlias")
+                    )
+                }
+                val mentionsArr = j.optJSONArray("mentions")
+                val mentions = if (mentionsArr != null) {
+                    buildList {
+                        for (i in 0 until mentionsArr.length()) {
+                            val id = mentionsArr.optString(i)
+                            if (id.isNotBlank()) add(id)
+                        }
+                    }
+                } else emptyList()
+                DecodedVaultBody(
+                    text = bodyText,
+                    replyTo = quote,
+                    senderAlias = j.optString("alias"),
+                    senderColorIndex = j.optInt("color", 0).coerceIn(0, 7),
+                    mentions = mentions
+                )
+            }.getOrDefault(DecodedVaultBody(text = bodyText))
+        }
+        if (raw.startsWith(VAULT_REPLY_SENTINEL)) {
+            val rest = raw.removePrefix(VAULT_REPLY_SENTINEL)
+            val nl = rest.indexOf('\n')
+            if (nl <= 0) return DecodedVaultBody(text = rest)
+            val headerStr = rest.substring(0, nl)
+            val bodyText = rest.substring(nl + 1)
+            val quote = runCatching {
+                val j = JSONObject(headerStr)
+                val qText = j.optString("text")
+                if (qText.isBlank()) null
+                else ReplyQuote(
+                    id = j.optString("id"),
+                    text = qText,
+                    senderId = j.optString("senderId"),
+                    senderAlias = j.optString("senderAlias")
+                )
+            }.getOrNull()
+            return DecodedVaultBody(text = bodyText, replyTo = quote)
+        }
+        return DecodedVaultBody(text = raw)
+    }
+
+    fun encodeVaultSessionPreview(
+        preview: String,
+        isGroup: Boolean,
+        groupTitle: String,
+        peakMembers: Int,
+    ): String {
+        val cleanPreview = preview.take(140)
+        if (!isGroup) return cleanPreview
+        val header = JSONObject().apply {
+            put("title", groupTitle.take(48))
+            put("peak", peakMembers.coerceIn(1, 12))
+        }.toString()
+        return "$VAULT_GROUP_SESSION_SENTINEL$header\n$cleanPreview"
+    }
+
+    fun decodeVaultSessionPreview(raw: String): DecodedVaultSessionPreview {
+        if (!raw.startsWith(VAULT_GROUP_SESSION_SENTINEL)) {
+            return DecodedVaultSessionPreview(preview = raw)
+        }
+        val rest = raw.removePrefix(VAULT_GROUP_SESSION_SENTINEL)
         val nl = rest.indexOf('\n')
-        if (nl <= 0) return rest to null
+        if (nl <= 0) return DecodedVaultSessionPreview(preview = rest, isGroup = true)
         val headerStr = rest.substring(0, nl)
-        val bodyText = rest.substring(nl + 1)
-        val quote = runCatching {
+        val cleanPreview = rest.substring(nl + 1)
+        return runCatching {
             val j = JSONObject(headerStr)
-            val qText = j.optString("text")
-            if (qText.isBlank()) null
-            else ReplyQuote(
-                id = j.optString("id"),
-                text = qText,
-                senderId = j.optString("senderId")
+            DecodedVaultSessionPreview(
+                preview = cleanPreview,
+                isGroup = true,
+                groupTitle = j.optString("title"),
+                peakMembers = j.optInt("peak", 2).coerceIn(1, 12)
             )
-        }.getOrNull()
-        return bodyText to quote
+        }.getOrDefault(DecodedVaultSessionPreview(preview = cleanPreview, isGroup = true))
     }
 }
+
+object MemberAliasPalette {
+    val colorNames = listOf("Coral", "Sage", "Amber", "Teal", "Rose", "Indigo", "Olive", "Mauve")
+    val animals = listOf("Owl", "Fox", "Finch", "Moth", "Heron", "Lynx", "Otter", "Sparrow", "Firefly", "Crane", "Badger", "Raven")
+    val defaultGroupTitles = listOf(
+        "Late Night Tong",
+        "Midnight Rain & Music",
+        "Dhaka Night Owls",
+        "Chai & Honest Talk",
+        "Quiet Study & Lofi",
+        "Open Stranger Adda"
+    )
+
+    fun fnv1aHash32(raw: String): Long {
+        var h = 0x811c9dc5.toInt()
+        for (ch in raw) {
+            h = h xor ch.code
+            h *= 0x01000193
+        }
+        return h.toLong() and 0xFFFFFFFFL
+    }
+
+    fun colorIndexForAnonId(anonId: String): Int {
+        val h = fnv1aHash32(anonId.ifEmpty { "anon" })
+        return (h % colorNames.size.toLong()).toInt()
+    }
+
+    fun autoAliasForAnonId(anonId: String): String {
+        val h = fnv1aHash32(anonId.ifEmpty { "anon" })
+        val c = colorNames[(h % colorNames.size.toLong()).toInt()]
+        val a = animals[((h / colorNames.size.toLong()) % animals.size.toLong()).toInt()]
+        return "$c $a"
+    }
+
+    fun sanitizeNickname(raw: String?): String =
+        raw.orEmpty()
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(22)
+
+    fun resolveAlias(anonId: String, customNickname: String? = null): String =
+        sanitizeNickname(customNickname).ifBlank { autoAliasForAnonId(anonId) }
+
+    fun sanitizeGroupTitle(raw: String?, topic: ChatTopic = ChatTopic.ANY): String {
+        val clean = raw.orEmpty()
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
+        if (clean.isNotEmpty()) return clean
+        return when (topic) {
+            ChatTopic.NIGHT_OWL -> "Dhaka Night Owls"
+            ChatTopic.CHAI_TALK -> "Late Night Tong"
+            ChatTopic.MUSIC -> "Midnight Rain & Music"
+            ChatTopic.GAMES -> "Midnight Games Circle"
+            ChatTopic.ADVICE -> "Chai & Honest Talk"
+            ChatTopic.ANY -> "Open Stranger Adda"
+        }
+    }
+
+    fun formatGroupSeenLabel(seenAliases: List<String>): String {
+        val clean = seenAliases.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return when {
+            clean.isEmpty() -> "Sent"
+            clean.size == 1 -> "Seen by ${clean[0]}"
+            clean.size == 2 -> "Seen by ${clean[0]}, ${clean[1]}"
+            else -> "Seen by ${clean[0]}, ${clean[1]} +${clean.size - 2}"
+        }
+    }
+}
+
+data class GroupMember(
+    val anonId: String,
+    val alias: String,
+    val colorIndex: Int,
+    val joinedAtMillis: Long,
+    val lastHeartbeatMillis: Long = joinedAtMillis,
+    val isHost: Boolean = false,
+)
+
+data class GroupRoomSummary(
+    val roomId: String,
+    val groupCode: String,
+    val title: String,
+    val region: Region,
+    val language: ChatLanguage,
+    val topic: ChatTopic,
+    val hostId: String,
+    val hostAlias: String,
+    val maxMembers: Int,
+    val memberCount: Int,
+    val activeMusicTitle: String = "",
+    val activeGame: MiniGame = MiniGame.NONE,
+    val lastSeenMillis: Long = System.currentTimeMillis(),
+)
+
+data class GroupSeenEntry(
+    val peerId: String,
+    val alias: String,
+    val seenUpToTs: Long,
+    val seenAtMillis: Long,
+)
 
 data class ReplyQuote(
     val id: String = "",
     val text: String = "",
     val senderId: String = "",
+    val senderAlias: String = "",
 )
 
 data class ChatRoom(
@@ -477,6 +717,12 @@ data class ChatRoom(
     val gamePromptIndex: Long = 0L,
     val messageCount: Long = 0L,
     val createdAtMillis: Long = System.currentTimeMillis(),
+    val isGroup: Boolean = false,
+    val title: String = "",
+    val isPublic: Boolean = true,
+    val maxMembers: Int = 8,
+    val hostId: String = "",
+    val peakMembers: Int = 2,
 )
 
 data class ChatMessage(
@@ -488,6 +734,9 @@ data class ChatMessage(
     val kind: String = MessageKind.TEXT.name,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val replyTo: ReplyQuote? = null,
+    val senderAlias: String = "",
+    val senderColorIndex: Int = 0,
+    val mentions: List<String> = emptyList(),
 )
 
 data class ReconnectRequest(
@@ -511,6 +760,9 @@ data class SavedChatSummary(
     val durationSeconds: Long,
     val messageCount: Int,
     val lastMessagePreview: String,
+    val isGroup: Boolean = false,
+    val groupTitle: String = "",
+    val peakMembers: Int = 2,
 )
 
 data class RecentCode(
@@ -540,6 +792,10 @@ object CodeGenerator {
     fun anonId(): String = "anon_${randomHex(16)}"
 
     fun roomId(): String = "room_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun groupRoomId(): String = "grp_${System.currentTimeMillis()}_${randomHex(6)}"
+
+    fun groupJoinReqId(): String = "greq_${System.currentTimeMillis()}_${randomHex(6)}"
 
     fun messageId(): String = "msg_${System.currentTimeMillis()}_${randomHex(6)}"
 

@@ -53,11 +53,27 @@ class ChatSoundEngine {
         )
     }
 
+    private val mentionPcm: ShortArray by lazy {
+        synthesizeSequence(
+            durationSec = 0.42,
+            notes = listOf(
+                ToneNote(freqHz = 659.25, startSec = 0.0, decay = 12.0, amp = 0.28),
+                ToneNote(freqHz = 880.00, startSec = 0.075, decay = 11.0, amp = 0.28),
+                ToneNote(freqHz = 1046.50, startSec = 0.15, decay = 9.5, amp = 0.30)
+            )
+        )
+    }
+
     fun playIncomingChime() {
         val now = System.currentTimeMillis()
         if (now - lastIncomingMs < 260L) return
         lastIncomingMs = now
         playPcmAsync(incomingPcm, sleepMs = 360L)
+    }
+
+    fun playMentionChime() {
+        lastIncomingMs = System.currentTimeMillis()
+        playPcmAsync(mentionPcm, sleepMs = 440L)
     }
 
     fun playOutgoingTick() {

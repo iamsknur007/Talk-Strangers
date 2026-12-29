@@ -5,6 +5,7 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatTopic
 import com.example.data.Region
+import com.example.data.RitualPayloadCodec
 import com.example.data.SavedChatSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,8 @@ class ChatVaultRepository(
     val savedSessions: Flow<List<SavedChatSummary>> = dao.observeAllSessions()
         .map { entities ->
             entities.map { entity ->
+                val rawPreview = SqlVaultCrypto.decrypt(entity.encryptedPreview, entity.previewIv)
+                val decodedSession = RitualPayloadCodec.decodeVaultSessionPreview(rawPreview)
                 SavedChatSummary(
                     roomId = entity.roomId,
                     returnCode = entity.returnCode,
@@ -31,7 +34,10 @@ class ChatVaultRepository(
                     updatedAtMillis = entity.updatedAtMillis,
                     durationSeconds = entity.durationSeconds,
                     messageCount = entity.messageCount,
-                    lastMessagePreview = SqlVaultCrypto.decrypt(entity.encryptedPreview, entity.previewIv)
+                    lastMessagePreview = decodedSession.preview,
+                    isGroup = decodedSession.isGroup,
+                    groupTitle = decodedSession.groupTitle,
+                    peakMembers = decodedSession.peakMembers
                 )
             }
         }
@@ -42,23 +48,32 @@ class ChatVaultRepository(
             .map { list ->
                 list.map { entity ->
                     val decryptedRaw = SqlVaultCrypto.decrypt(entity.encryptedBody, entity.bodyIv)
-                    val (cleanText, replyQuote) = com.example.data.RitualPayloadCodec.decodeVaultBody(decryptedRaw)
+                    val decoded = RitualPayloadCodec.decodeVaultMessage(decryptedRaw)
                     ChatMessage(
                         id = entity.messageId,
                         roomId = entity.roomId,
                         senderId = entity.senderId,
                         isMine = entity.isMine,
-                        text = cleanText,
+                        text = decoded.text,
                         kind = entity.kind,
                         createdAtMillis = entity.createdAtMillis,
-                        replyTo = replyQuote
+                        replyTo = decoded.replyTo,
+                        senderAlias = decoded.senderAlias,
+                        senderColorIndex = decoded.senderColorIndex,
+                        mentions = decoded.mentions
                     )
                 }
             }
             .flowOn(Dispatchers.Default)
 
     suspend fun ensureSessionSaved(room: ChatRoom) = withContext(Dispatchers.IO) {
-        val enc = SqlVaultCrypto.encrypt("Connected · Say hi!")
+        val rawPreview = RitualPayloadCodec.encodeVaultSessionPreview(
+            preview = if (room.isGroup) "Joined group circle · Say hi!" else "Connected · Say hi!",
+            isGroup = room.isGroup,
+            groupTitle = room.title,
+            peakMembers = room.peakMembers
+        )
+        val enc = SqlVaultCrypto.encrypt(rawPreview)
         dao.upsertSession(
             SavedChatSessionEntity(
                 roomId = room.id,
@@ -82,10 +97,21 @@ class ChatVaultRepository(
         totalMessageCount: Int,
         durationSeconds: Long,
     ) = withContext(Dispatchers.IO) {
-        val encodedBody = com.example.data.RitualPayloadCodec.encodeVaultBody(message.text, message.replyTo)
+        val encodedBody = RitualPayloadCodec.encodeVaultMessage(message)
         val bodyEnc = SqlVaultCrypto.encrypt(encodedBody)
-        val previewText = com.example.data.RitualPayloadCodec.humanPreviewFor(message.kind, message.text)
-        val previewEnc = SqlVaultCrypto.encrypt(previewText.take(140))
+        val basePreview = RitualPayloadCodec.humanPreviewFor(message.kind, message.text)
+        val speakerPrefixed = if (room.isGroup && message.senderAlias.isNotBlank() && !message.isMine) {
+            "${message.senderAlias}: $basePreview"
+        } else {
+            basePreview
+        }
+        val wrappedPreview = RitualPayloadCodec.encodeVaultSessionPreview(
+            preview = speakerPrefixed,
+            isGroup = room.isGroup,
+            groupTitle = room.title,
+            peakMembers = room.peakMembers
+        )
+        val previewEnc = SqlVaultCrypto.encrypt(wrappedPreview)
         dao.insertMessage(
             SavedChatMessageEntity(
                 messageId = message.id,
@@ -114,11 +140,19 @@ class ChatVaultRepository(
         messageCount: Int,
         lastMessageText: String,
         lastMessageKind: String = com.example.data.MessageKind.TEXT.name,
+        isGroup: Boolean = false,
+        groupTitle: String = "",
+        peakMembers: Int = 2,
     ) = withContext(Dispatchers.IO) {
-        val cleanPreview = com.example.data.RitualPayloadCodec.humanPreviewFor(lastMessageKind, lastMessageText)
-        val previewEnc = SqlVaultCrypto.encrypt(
-            cleanPreview.ifBlank { "Session ended" }.take(140)
+        val cleanPreview = RitualPayloadCodec.humanPreviewFor(lastMessageKind, lastMessageText)
+            .ifBlank { if (isGroup) "Left group circle" else "Session ended" }
+        val wrappedPreview = RitualPayloadCodec.encodeVaultSessionPreview(
+            preview = cleanPreview,
+            isGroup = isGroup,
+            groupTitle = groupTitle,
+            peakMembers = peakMembers
         )
+        val previewEnc = SqlVaultCrypto.encrypt(wrappedPreview)
         dao.updateSessionSummary(
             roomId = roomId,
             updatedAtMillis = System.currentTimeMillis(),

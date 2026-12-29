@@ -6,6 +6,9 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatTopic
 import com.example.data.CodeGenerator
+import com.example.data.GroupMember
+import com.example.data.GroupRoomSummary
+import com.example.data.MemberAliasPalette
 import com.example.data.MessageKind
 import com.example.data.MiniGame
 import com.example.data.MusicSourceType
@@ -40,6 +43,54 @@ sealed interface RelayEvent {
     data class PeerTyping(val isTyping: Boolean) : RelayEvent
     data class GameUpdated(val game: MiniGame, val promptIndex: Long) : RelayEvent
     data class PeerLeft(val roomId: String) : RelayEvent
+
+    // Group Directory & Encrypted Multi-Peer Group Room Events
+    data class GroupBeaconReceived(val summary: GroupRoomSummary) : RelayEvent
+    data class GroupBeaconClosed(val roomId: String) : RelayEvent
+    data class GroupJoinRequestReceived(
+        val reqId: String,
+        val roomId: String,
+        val groupCode: String,
+        val requesterId: String,
+        val alias: String,
+        val colorIndex: Int,
+    ) : RelayEvent
+    data class GroupJoined(
+        val room: ChatRoom,
+        val members: List<GroupMember>,
+        val bannedIds: Set<String>,
+        val initialAmbient: AmbientSound,
+        val initialMusic: MusicSyncReceived?,
+    ) : RelayEvent
+    data class GroupJoinRejected(val reqId: String, val reason: String) : RelayEvent
+    data class GroupJoinTimedOut(val reqId: String, val fallbackCreate: Boolean) : RelayEvent
+    data class GroupMemberJoined(val member: GroupMember) : RelayEvent
+    data class GroupHeartbeatReceived(val member: GroupMember, val listeningMusic: Boolean) : RelayEvent
+    data class GroupMemberLeft(val senderId: String, val alias: String) : RelayEvent
+    data class GroupSeenReceived(
+        val senderId: String,
+        val senderAlias: String,
+        val messageId: String,
+        val seenUpToTs: Long,
+        val seenAtMs: Long,
+    ) : RelayEvent
+    data class GroupPeerTyping(
+        val senderId: String,
+        val senderAlias: String,
+        val isTyping: Boolean,
+    ) : RelayEvent
+    data class GroupModKickReceived(
+        val senderId: String,
+        val senderAlias: String,
+        val targetId: String,
+        val targetAlias: String,
+    ) : RelayEvent
+    data class GroupVoteKickReceived(
+        val senderId: String,
+        val senderAlias: String,
+        val targetId: String,
+        val targetAlias: String,
+    ) : RelayEvent
 
     // Shared Rituals (100% Wire-Compatible across Android & Web)
     data class BlindCommitReceived(
@@ -97,8 +148,8 @@ sealed interface RelayEvent {
 }
 
 /**
- * Coordinates zero-signup 1-on-1 matchmaking, Return Code reconnection, and
- * AES-256-GCM end-to-end encrypted live chat rooms + shared rituals between Android and Web clients.
+ * Coordinates zero-signup 1-on-1 matchmaking, Return Code reconnection, live Stranger Group Circles,
+ * and AES-256-GCM end-to-end encrypted live chat rooms + shared rituals between Android and Web clients.
  */
 class LiveRelayEngine(
     private val scope: CoroutineScope,
@@ -111,7 +162,7 @@ class LiveRelayEngine(
 
     val isConnected: StateFlow<Boolean> = mqtt.connected
 
-    private val _events = MutableSharedFlow<RelayEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<RelayEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<RelayEvent> = _events.asSharedFlow()
 
     private val inboxTopic = "$TOPIC_PREFIX/inbox/$myAnonId"
@@ -139,9 +190,21 @@ class LiveRelayEngine(
     private var beaconJob: Job? = null
     private var activeReconnectTopic: String? = null
 
+    // Group join & host code routing state
+    @Volatile
+    private var pendingGroupJoinReqId: String? = null
+    @Volatile
+    private var pendingJoinAlias: String = ""
+    @Volatile
+    private var pendingJoinColorIndex: Int = 0
+    private var groupJoinJob: Job? = null
+    private var activeGroupCodeSeekTopic: String? = null
+    private var activeHostCodeTopic: String? = null
+
     init {
         mqtt.connect()
         mqtt.subscribe(inboxTopic)
+        mqtt.subscribe(GROUP_DIR_TOPIC)
         scope.launch {
             mqtt.incoming.collect { pkt ->
                 handlePacket(pkt)
@@ -159,6 +222,7 @@ class LiveRelayEngine(
         stopActiveRoomAndSearch(notifyLeave = false)
         mqtt.connect()
         mqtt.subscribe(inboxTopic)
+        mqtt.subscribe(GROUP_DIR_TOPIC)
         activeTicketId = ticketId
         seekRegion = region
         seekLanguage = language
@@ -202,6 +266,7 @@ class LiveRelayEngine(
         stopActiveRoomAndSearch(notifyLeave = false)
         mqtt.connect()
         mqtt.subscribe(inboxTopic)
+        mqtt.subscribe(GROUP_DIR_TOPIC)
 
         activeTicketId = ticketId
         seekRegion = region
@@ -242,12 +307,360 @@ class LiveRelayEngine(
         mqtt.unsubscribe(LOBBY_TOPIC)
         activeReconnectTopic?.let { mqtt.unsubscribe(it) }
         activeReconnectTopic = null
+        cancelGroupJoinHandshake()
+    }
+
+    fun cancelGroupJoinHandshake() {
+        pendingGroupJoinReqId = null
+        groupJoinJob?.cancel()
+        groupJoinJob = null
+        activeGroupCodeSeekTopic?.let { mqtt.unsubscribe(it) }
+        activeGroupCodeSeekTopic = null
+    }
+
+    // --- Group Room Creation, Discovery & Handshake ---
+
+    fun hostCreateGroupRoom(room: ChatRoom) {
+        stopActiveRoomAndSearch(notifyLeave = false)
+        mqtt.connect()
+        mqtt.subscribe(inboxTopic)
+        mqtt.subscribe(GROUP_DIR_TOPIC)
+        currentRoom = room
+        mqtt.subscribe(activeRoomTopic(room))
+        setHostCodeSubscription(room.reconnectCode)
+    }
+
+    fun setHostCodeSubscription(groupCode: String?) {
+        val clean = groupCode?.let { CodeGenerator.normalizeCode(it) }.orEmpty()
+        val desiredTopic = if (clean.length == 6) groupCodeTopic(clean) else null
+        if (activeHostCodeTopic == desiredTopic) return
+        activeHostCodeTopic?.let { mqtt.unsubscribe(it) }
+        activeHostCodeTopic = desiredTopic
+        if (desiredTopic != null) {
+            mqtt.subscribe(desiredTopic)
+        }
+    }
+
+    fun updateCurrentRoomMetadata(room: ChatRoom) {
+        val cur = currentRoom
+        if (cur != null && cur.id == room.id) {
+            currentRoom = room
+        }
+    }
+
+    fun requestJoinPublicGroup(
+        summary: GroupRoomSummary,
+        myAlias: String,
+        myColorIndex: Int,
+        fallbackCreate: Boolean,
+        timeoutMs: Long = if (fallbackCreate) 1850L else 4500L,
+    ): String {
+        cancelGroupJoinHandshake()
+        mqtt.connect()
+        mqtt.subscribe(inboxTopic)
+        val reqId = CodeGenerator.groupJoinReqId()
+        pendingGroupJoinReqId = reqId
+        pendingJoinAlias = myAlias
+        pendingJoinColorIndex = myColorIndex
+
+        val reqJson = JSONObject().apply {
+            put("type", "GROUP_JOIN_REQ")
+            put("reqId", reqId)
+            put("roomId", summary.roomId)
+            put("groupCode", summary.groupCode)
+            put("requesterId", myAnonId)
+            put("alias", myAlias)
+            put("colorIndex", myColorIndex)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+
+        groupJoinJob = scope.launch {
+            mqtt.publish("$TOPIC_PREFIX/inbox/${summary.hostId}", reqJson)
+            if (timeoutMs > 1500L) {
+                delay(1400L)
+                if (isActive && pendingGroupJoinReqId == reqId && currentRoom == null) {
+                    mqtt.publish("$TOPIC_PREFIX/inbox/${summary.hostId}", reqJson)
+                }
+                delay(timeoutMs - 1400L)
+            } else {
+                delay(timeoutMs)
+            }
+            if (isActive && pendingGroupJoinReqId == reqId) {
+                pendingGroupJoinReqId = null
+                _events.tryEmit(RelayEvent.GroupJoinTimedOut(reqId = reqId, fallbackCreate = fallbackCreate))
+            }
+        }
+        return reqId
+    }
+
+    fun requestJoinGroupByCode(
+        code: String,
+        myAlias: String,
+        myColorIndex: Int,
+        knownHostId: String? = null,
+        knownRoomId: String? = null,
+    ): String? {
+        val cleanCode = CodeGenerator.normalizeCode(code)
+        if (cleanCode.length != 6) return null
+        cancelGroupJoinHandshake()
+        mqtt.connect()
+        mqtt.subscribe(inboxTopic)
+
+        val reqId = CodeGenerator.groupJoinReqId()
+        pendingGroupJoinReqId = reqId
+        pendingJoinAlias = myAlias
+        pendingJoinColorIndex = myColorIndex
+
+        val codeTopic = groupCodeTopic(cleanCode)
+        activeGroupCodeSeekTopic = codeTopic
+
+        groupJoinJob = scope.launch {
+            var elapsed = 0L
+            while (isActive && pendingGroupJoinReqId == reqId && elapsed < 5400L) {
+                val now = System.currentTimeMillis()
+                val seekPayload = JSONObject().apply {
+                    put("type", "GROUP_CODE_SEEK")
+                    put("reqId", reqId)
+                    put("requesterId", myAnonId)
+                    put("alias", myAlias)
+                    put("colorIndex", myColorIndex)
+                    put("ts", now)
+                }.toString()
+                mqtt.publish(codeTopic, seekPayload)
+
+                if (!knownHostId.isNullOrBlank()) {
+                    val directReq = JSONObject().apply {
+                        put("type", "GROUP_JOIN_REQ")
+                        put("reqId", reqId)
+                        put("roomId", knownRoomId.orEmpty())
+                        put("groupCode", cleanCode)
+                        put("requesterId", myAnonId)
+                        put("alias", myAlias)
+                        put("colorIndex", myColorIndex)
+                        put("ts", now)
+                    }.toString()
+                    mqtt.publish("$TOPIC_PREFIX/inbox/$knownHostId", directReq)
+                }
+
+                delay(1350L)
+                elapsed += 1350L
+            }
+            if (isActive && pendingGroupJoinReqId == reqId) {
+                pendingGroupJoinReqId = null
+                activeGroupCodeSeekTopic = null
+                _events.tryEmit(RelayEvent.GroupJoinTimedOut(reqId = reqId, fallbackCreate = false))
+            }
+        }
+        return reqId
+    }
+
+    fun respondGroupJoinAccept(
+        requesterId: String,
+        reqId: String,
+        room: ChatRoom,
+        members: List<GroupMember>,
+        bannedIds: Set<String>,
+        activeAmbientSound: AmbientSound,
+        sharedTrack: SharedTrack?,
+        sharedMusicPlaying: Boolean,
+        sharedMusicPosSec: Double,
+    ): Boolean {
+        val membersArr = JSONArray()
+        members.forEach { m ->
+            membersArr.put(
+                JSONObject().apply {
+                    put("anonId", m.anonId)
+                    put("alias", m.alias)
+                    put("colorIndex", m.colorIndex)
+                    put("joinedAtMs", m.joinedAtMillis)
+                    put("isHost", m.isHost)
+                }
+            )
+        }
+        val bannedArr = JSONArray()
+        bannedIds.forEach { bannedArr.put(it) }
+
+        val acceptJson = JSONObject().apply {
+            put("type", "GROUP_JOIN_ACCEPT")
+            put("reqId", reqId)
+            put("roomId", room.id)
+            put("groupCode", room.reconnectCode)
+            put("title", room.title)
+            put("isPublic", room.isPublic)
+            put("region", room.region)
+            put("language", room.language)
+            put("topic", room.topic)
+            put("maxMembers", room.maxMembers)
+            put("hostId", room.hostId)
+            put("roomKey", room.roomKeyBase64)
+            put("members", membersArr)
+            put("bannedIds", bannedArr)
+            put("activeGame", room.activeGame)
+            put("gamePromptIndex", room.gamePromptIndex)
+            put("activeAmbientSound", activeAmbientSound.name)
+            if (sharedTrack != null) {
+                put(
+                    "sharedMusic",
+                    JSONObject().apply {
+                        put(
+                            "track",
+                            JSONObject().apply {
+                                put("trackId", sharedTrack.trackId)
+                                put("sourceType", sharedTrack.sourceType.name)
+                                put("title", sharedTrack.title)
+                                put("artist", sharedTrack.artist)
+                                put("mediaRef", sharedTrack.mediaRef)
+                                put("thumbnailUrl", sharedTrack.resolvedThumbnailUrl)
+                            }
+                        )
+                        put("isPlaying", sharedMusicPlaying)
+                        put("positionSec", sharedMusicPosSec)
+                        put("updatedAtMs", System.currentTimeMillis())
+                    }
+                )
+            }
+        }.toString()
+        return mqtt.publish("$TOPIC_PREFIX/inbox/$requesterId", acceptJson)
+    }
+
+    fun respondGroupJoinReject(
+        requesterId: String,
+        reqId: String,
+        roomId: String,
+        groupCode: String,
+        reason: String,
+    ): Boolean {
+        val rejectJson = JSONObject().apply {
+            put("type", "GROUP_JOIN_REJECT")
+            put("reqId", reqId)
+            put("roomId", roomId)
+            put("groupCode", groupCode)
+            put("reason", reason)
+        }.toString()
+        return mqtt.publish("$TOPIC_PREFIX/inbox/$requesterId", rejectJson)
+    }
+
+    fun publishPublicGroupBeacon(
+        room: ChatRoom,
+        hostAlias: String,
+        memberCount: Int,
+        activeMusicTitle: String,
+    ): Boolean {
+        if (!room.isGroup || !room.isPublic) return false
+        val beaconJson = JSONObject().apply {
+            put("type", "GROUP_BEACON")
+            put("roomId", room.id)
+            put("groupCode", room.reconnectCode)
+            put("title", room.title)
+            put("region", room.region)
+            put("language", room.language)
+            put("topic", room.topic)
+            put("hostId", myAnonId)
+            put("hostAlias", hostAlias)
+            put("maxMembers", room.maxMembers)
+            put("memberCount", memberCount)
+            put("activeMusicTitle", activeMusicTitle.take(120))
+            put("activeGame", room.activeGame)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        return mqtt.publish(GROUP_DIR_TOPIC, beaconJson)
+    }
+
+    fun publishPublicGroupClose(roomId: String): Boolean {
+        if (roomId.isBlank()) return false
+        val closeJson = JSONObject().apply {
+            put("type", "GROUP_BEACON_CLOSE")
+            put("roomId", roomId)
+            put("hostId", myAnonId)
+        }.toString()
+        return mqtt.publish(GROUP_DIR_TOPIC, closeJson)
+    }
+
+    fun sendGroupHeartbeat(
+        alias: String,
+        colorIndex: Int,
+        joinedAtMillis: Long,
+        isHost: Boolean,
+        listeningMusic: Boolean,
+    ): Boolean {
+        val room = currentRoom ?: return false
+        if (!room.isGroup) return false
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "GROUP_HEARTBEAT")
+                put("senderId", myAnonId)
+                put("alias", alias)
+                put("colorIndex", colorIndex)
+                put("joinedAtMs", joinedAtMillis)
+                put("isHost", isHost)
+                put("listeningMusic", listeningMusic)
+                put("ts", System.currentTimeMillis())
+            }
+        )
+    }
+
+    fun sendGroupSeen(
+        senderAlias: String,
+        messageId: String,
+        seenUpToTs: Long,
+        seenAtMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val room = currentRoom ?: return false
+        if (!room.isGroup) return false
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "GROUP_SEEN")
+                put("senderId", myAnonId)
+                put("senderAlias", senderAlias)
+                put("messageId", messageId)
+                put("seenUpToTs", seenUpToTs)
+                put("seenAt", seenAtMs)
+            }
+        )
+    }
+
+    fun sendGroupModKick(
+        senderAlias: String,
+        targetId: String,
+        targetAlias: String,
+    ): Boolean {
+        val room = currentRoom ?: return false
+        if (!room.isGroup) return false
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "GROUP_MOD_KICK")
+                put("senderId", myAnonId)
+                put("senderAlias", senderAlias)
+                put("targetId", targetId)
+                put("targetAlias", targetAlias)
+                put("ts", System.currentTimeMillis())
+            }
+        )
+    }
+
+    fun sendGroupVoteKick(
+        senderAlias: String,
+        targetId: String,
+        targetAlias: String,
+    ): Boolean {
+        val room = currentRoom ?: return false
+        if (!room.isGroup) return false
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "GROUP_VOTE_KICK")
+                put("senderId", myAnonId)
+                put("senderAlias", senderAlias)
+                put("targetId", targetId)
+                put("targetAlias", targetAlias)
+                put("ts", System.currentTimeMillis())
+            }
+        )
     }
 
     private fun publishEncryptedToRoom(json: JSONObject): Boolean {
         val room = currentRoom ?: return false
         val encrypted = TransportCrypto.encryptPacket(room.roomKeyBase64, json.toString())
-        return mqtt.publish(roomTopic(room.id), encrypted)
+        return mqtt.publish(activeRoomTopic(room), encrypted)
     }
 
     fun sendEncryptedChatMessage(message: ChatMessage): Boolean {
@@ -256,9 +669,18 @@ class LiveRelayEngine(
                 put("type", "MSG")
                 put("id", message.id)
                 put("senderId", myAnonId)
+                if (message.senderAlias.isNotBlank()) {
+                    put("senderAlias", message.senderAlias)
+                    put("senderColorIndex", message.senderColorIndex)
+                }
                 put("text", message.text)
                 put("kind", message.kind)
                 put("ts", message.createdAtMillis)
+                if (message.mentions.isNotEmpty()) {
+                    val arr = JSONArray()
+                    message.mentions.take(12).forEach { arr.put(it) }
+                    put("mentions", arr)
+                }
                 message.replyTo?.takeIf { it.text.isNotBlank() }?.let { quote ->
                     put(
                         "replyTo",
@@ -266,6 +688,9 @@ class LiveRelayEngine(
                             put("id", quote.id)
                             put("text", quote.text.take(180))
                             put("senderId", quote.senderId)
+                            if (quote.senderAlias.isNotBlank()) {
+                                put("senderAlias", quote.senderAlias)
+                            }
                         }
                     )
                 }
@@ -289,11 +714,14 @@ class LiveRelayEngine(
         )
     }
 
-    fun sendTyping(isTyping: Boolean) {
+    fun sendTyping(isTyping: Boolean, senderAlias: String = "") {
         publishEncryptedToRoom(
             JSONObject().apply {
                 put("type", "TYPING")
                 put("senderId", myAnonId)
+                if (senderAlias.isNotBlank()) {
+                    put("senderAlias", senderAlias)
+                }
                 put("typing", isTyping)
             }
         )
@@ -458,8 +886,12 @@ class LiveRelayEngine(
         )
     }
 
-    fun leaveRoom() {
-        stopActiveRoomAndSearch(notifyLeave = true)
+    fun leaveRoom(myAlias: String = "") {
+        stopActiveRoomAndSearch(notifyLeave = true, myAlias = myAlias)
+    }
+
+    fun detachRoomWithoutLeave() {
+        stopActiveRoomAndSearch(notifyLeave = false)
     }
 
     fun shutdown() {
@@ -467,18 +899,28 @@ class LiveRelayEngine(
         mqtt.close()
     }
 
-    private fun stopActiveRoomAndSearch(notifyLeave: Boolean) {
+    private fun stopActiveRoomAndSearch(notifyLeave: Boolean, myAlias: String = "") {
         cancelSearch()
+        setHostCodeSubscription(null)
         val room = currentRoom
         if (room != null) {
             if (notifyLeave) {
-                val plain = JSONObject().apply {
-                    put("type", "LEAVE")
-                    put("senderId", myAnonId)
-                }.toString()
-                mqtt.publish(roomTopic(room.id), TransportCrypto.encryptPacket(room.roomKeyBase64, plain))
+                val plain = if (room.isGroup) {
+                    JSONObject().apply {
+                        put("type", "GROUP_LEAVE")
+                        put("senderId", myAnonId)
+                        put("alias", myAlias.ifBlank { MemberAliasPalette.autoAliasForAnonId(myAnonId) })
+                        put("ts", System.currentTimeMillis())
+                    }.toString()
+                } else {
+                    JSONObject().apply {
+                        put("type", "LEAVE")
+                        put("senderId", myAnonId)
+                    }.toString()
+                }
+                mqtt.publish(activeRoomTopic(room), TransportCrypto.encryptPacket(room.roomKeyBase64, plain))
             }
-            mqtt.unsubscribe(roomTopic(room.id))
+            mqtt.unsubscribe(activeRoomTopic(room))
             currentRoom = null
         }
     }
@@ -486,6 +928,12 @@ class LiveRelayEngine(
     private fun handlePacket(pkt: MqttPacket) {
         val myTicket = activeTicketId
         when {
+            pkt.topic == GROUP_DIR_TOPIC -> {
+                handleGroupDirectoryPacket(pkt.payload)
+            }
+            activeHostCodeTopic != null && pkt.topic == activeHostCodeTopic -> {
+                handleHostGroupCodeSeek(pkt.payload)
+            }
             pkt.topic == LOBBY_TOPIC -> {
                 if (myTicket != null && currentRoom == null && seekReconnectCode == null) {
                     handleLobbySeek(myTicket, pkt.payload)
@@ -499,10 +947,69 @@ class LiveRelayEngine(
             pkt.topic == inboxTopic -> {
                 handleInboxPacket(pkt.payload)
             }
-            currentRoom != null && pkt.topic == roomTopic(currentRoom!!.id) -> {
+            currentRoom != null && pkt.topic == activeRoomTopic(currentRoom!!) -> {
                 handleEncryptedRoomPacket(currentRoom!!, pkt.payload)
             }
         }
+    }
+
+    private fun handleGroupDirectoryPacket(payload: String) {
+        val json = runCatching { JSONObject(payload) }.getOrNull() ?: return
+        when (json.optString("type")) {
+            "GROUP_BEACON" -> {
+                val roomId = json.optString("roomId")
+                val groupCode = CodeGenerator.normalizeCode(json.optString("groupCode"))
+                val hostId = json.optString("hostId")
+                if (roomId.isBlank() || groupCode.length != 6 || hostId.isBlank()) return
+                val topic = ChatTopic.fromRaw(json.optString("topic"))
+                val summary = GroupRoomSummary(
+                    roomId = roomId,
+                    groupCode = groupCode,
+                    title = MemberAliasPalette.sanitizeGroupTitle(json.optString("title"), topic),
+                    region = Region.fromRaw(json.optString("region")),
+                    language = ChatLanguage.fromRaw(json.optString("language")),
+                    topic = topic,
+                    hostId = hostId,
+                    hostAlias = MemberAliasPalette.sanitizeNickname(json.optString("hostAlias"))
+                        .ifBlank { MemberAliasPalette.autoAliasForAnonId(hostId) },
+                    maxMembers = json.optInt("maxMembers", 8).coerceIn(3, 12),
+                    memberCount = json.optInt("memberCount", 1).coerceIn(1, 12),
+                    activeMusicTitle = json.optString("activeMusicTitle").take(120),
+                    activeGame = MiniGame.fromRaw(json.optString("activeGame")),
+                    lastSeenMillis = System.currentTimeMillis()
+                )
+                _events.tryEmit(RelayEvent.GroupBeaconReceived(summary))
+            }
+            "GROUP_BEACON_CLOSE" -> {
+                val roomId = json.optString("roomId")
+                if (roomId.isNotBlank()) {
+                    _events.tryEmit(RelayEvent.GroupBeaconClosed(roomId))
+                }
+            }
+        }
+    }
+
+    private fun handleHostGroupCodeSeek(payload: String) {
+        val room = currentRoom ?: return
+        if (!room.isGroup) return
+        val json = runCatching { JSONObject(payload) }.getOrNull() ?: return
+        if (json.optString("type") != "GROUP_CODE_SEEK") return
+        val requesterId = json.optString("requesterId")
+        val reqId = json.optString("reqId")
+        if (requesterId.isBlank() || requesterId == myAnonId || reqId.isBlank()) return
+        val alias = MemberAliasPalette.sanitizeNickname(json.optString("alias"))
+            .ifBlank { MemberAliasPalette.autoAliasForAnonId(requesterId) }
+        val colorIndex = json.optInt("colorIndex", MemberAliasPalette.colorIndexForAnonId(requesterId)).coerceIn(0, 7)
+        _events.tryEmit(
+            RelayEvent.GroupJoinRequestReceived(
+                reqId = reqId,
+                roomId = room.id,
+                groupCode = room.reconnectCode,
+                requesterId = requesterId,
+                alias = alias,
+                colorIndex = colorIndex
+            )
+        )
     }
 
     private fun handleLobbySeek(myTicket: String, payload: String) {
@@ -648,13 +1155,190 @@ class LiveRelayEngine(
                     activateRoom(proposed)
                 }
             }
+
+            "GROUP_JOIN_REQ" -> {
+                val room = currentRoom ?: return
+                if (!room.isGroup) return
+                val reqId = json.optString("reqId")
+                val requesterId = json.optString("requesterId")
+                if (reqId.isBlank() || requesterId.isBlank() || requesterId == myAnonId) return
+                val targetRoomId = json.optString("roomId")
+                val targetCode = CodeGenerator.normalizeCode(json.optString("groupCode"))
+                if (targetRoomId.isNotBlank() && targetRoomId != room.id) return
+                if (targetCode.isNotBlank() && targetCode != room.reconnectCode) return
+
+                val alias = MemberAliasPalette.sanitizeNickname(json.optString("alias"))
+                    .ifBlank { MemberAliasPalette.autoAliasForAnonId(requesterId) }
+                val colorIndex = json.optInt("colorIndex", MemberAliasPalette.colorIndexForAnonId(requesterId))
+                    .coerceIn(0, 7)
+
+                _events.tryEmit(
+                    RelayEvent.GroupJoinRequestReceived(
+                        reqId = reqId,
+                        roomId = room.id,
+                        groupCode = room.reconnectCode,
+                        requesterId = requesterId,
+                        alias = alias,
+                        colorIndex = colorIndex
+                    )
+                )
+            }
+
+            "GROUP_JOIN_ACCEPT" -> {
+                val expectedReqId = pendingGroupJoinReqId ?: return
+                val reqId = json.optString("reqId")
+                if (reqId != expectedReqId) return
+                val roomId = json.optString("roomId")
+                val roomKey = json.optString("roomKey")
+                val groupCode = CodeGenerator.normalizeCode(json.optString("groupCode"))
+                if (roomId.isBlank() || roomKey.isBlank() || groupCode.length != 6) return
+
+                val myAlias = pendingJoinAlias.ifBlank { MemberAliasPalette.autoAliasForAnonId(myAnonId) }
+                val myColor = pendingJoinColorIndex.coerceIn(0, 7)
+                cancelGroupJoinHandshake()
+                stopActiveRoomAndSearch(notifyLeave = false)
+
+                val now = System.currentTimeMillis()
+                val hostId = json.optString("hostId")
+                val topicEnum = ChatTopic.fromRaw(json.optString("topic"))
+                val membersArr = json.optJSONArray("members")
+                val parsedMembers = buildList {
+                    if (membersArr != null) {
+                        for (i in 0 until membersArr.length()) {
+                            val m = membersArr.optJSONObject(i) ?: continue
+                            val mId = m.optString("anonId")
+                            if (mId.isBlank()) continue
+                            val joinedAt = m.optLong("joinedAtMs", now)
+                            add(
+                                GroupMember(
+                                    anonId = mId,
+                                    alias = MemberAliasPalette.sanitizeNickname(m.optString("alias"))
+                                        .ifBlank { MemberAliasPalette.autoAliasForAnonId(mId) },
+                                    colorIndex = m.optInt("colorIndex", MemberAliasPalette.colorIndexForAnonId(mId)).coerceIn(0, 7),
+                                    joinedAtMillis = joinedAt,
+                                    lastHeartbeatMillis = now,
+                                    isHost = m.optBoolean("isHost", mId == hostId)
+                                )
+                            )
+                        }
+                    }
+                    if (none { it.anonId == myAnonId }) {
+                        add(
+                            GroupMember(
+                                anonId = myAnonId,
+                                alias = myAlias,
+                                colorIndex = myColor,
+                                joinedAtMillis = now,
+                                lastHeartbeatMillis = now,
+                                isHost = myAnonId == hostId
+                            )
+                        )
+                    }
+                }
+
+                val bannedArr = json.optJSONArray("bannedIds")
+                val parsedBanned = buildSet {
+                    if (bannedArr != null) {
+                        for (i in 0 until bannedArr.length()) {
+                            val bId = bannedArr.optString(i)
+                            if (bId.isNotBlank()) add(bId)
+                        }
+                    }
+                }
+
+                val room = ChatRoom(
+                    id = roomId,
+                    participantUids = parsedMembers.map { it.anonId },
+                    status = "ACTIVE",
+                    region = Region.fromRaw(json.optString("region")).name,
+                    language = ChatLanguage.fromRaw(json.optString("language")).name,
+                    topic = topicEnum.name,
+                    reconnectCode = groupCode,
+                    roomKeyBase64 = roomKey,
+                    activeGame = MiniGame.fromRaw(json.optString("activeGame")).name,
+                    gamePromptIndex = json.optLong("gamePromptIndex", 0L),
+                    createdAtMillis = now,
+                    isGroup = true,
+                    title = MemberAliasPalette.sanitizeGroupTitle(json.optString("title"), topicEnum),
+                    isPublic = json.optBoolean("isPublic", true),
+                    maxMembers = json.optInt("maxMembers", 8).coerceIn(3, 12),
+                    hostId = hostId,
+                    peakMembers = parsedMembers.size.coerceAtLeast(1)
+                )
+
+                val initialAmbient = AmbientSound.fromRaw(json.optString("activeAmbientSound"))
+                val initialMusic = json.optJSONObject("sharedMusic")?.let { sm ->
+                    val t = sm.optJSONObject("track")
+                    val parsedTrack = t?.let {
+                        val mediaRef = it.optString("mediaRef")
+                        val title = it.optString("title")
+                        if (mediaRef.isNotBlank() && title.isNotBlank()) {
+                            SharedTrack(
+                                trackId = it.optString("trackId").ifBlank { CodeGenerator.trackId() },
+                                sourceType = MusicSourceType.fromRaw(it.optString("sourceType")),
+                                title = title.take(160),
+                                artist = it.optString("artist").take(120),
+                                mediaRef = mediaRef.take(600),
+                                thumbnailUrl = it.optString("thumbnailUrl").take(600)
+                            )
+                        } else null
+                    }
+                    if (parsedTrack != null) {
+                        RelayEvent.MusicSyncReceived(
+                            senderId = hostId,
+                            action = MusicSyncAction.CUE,
+                            track = parsedTrack,
+                            isPlaying = sm.optBoolean("isPlaying", false),
+                            positionSec = sm.optDouble("positionSec", 0.0).let { if (it.isNaN() || it < 0.0) 0.0 else it },
+                            updatedAtMs = sm.optLong("updatedAtMs", now)
+                        )
+                    } else null
+                }
+
+                currentRoom = room
+                mqtt.subscribe(activeRoomTopic(room))
+                if (hostId == myAnonId) {
+                    setHostCodeSubscription(groupCode)
+                }
+
+                val myEntry = parsedMembers.firstOrNull { it.anonId == myAnonId }
+                publishEncryptedToRoom(
+                    JSONObject().apply {
+                        put("type", "GROUP_MEMBER_JOIN")
+                        put("senderId", myAnonId)
+                        put("alias", myEntry?.alias ?: myAlias)
+                        put("colorIndex", myEntry?.colorIndex ?: myColor)
+                        put("joinedAtMs", myEntry?.joinedAtMillis ?: now)
+                        put("ts", now)
+                    }
+                )
+
+                _events.tryEmit(
+                    RelayEvent.GroupJoined(
+                        room = room,
+                        members = parsedMembers,
+                        bannedIds = parsedBanned,
+                        initialAmbient = initialAmbient,
+                        initialMusic = initialMusic
+                    )
+                )
+            }
+
+            "GROUP_JOIN_REJECT" -> {
+                val expectedReqId = pendingGroupJoinReqId ?: return
+                val reqId = json.optString("reqId")
+                if (reqId != expectedReqId) return
+                val reason = json.optString("reason", "FULL")
+                cancelGroupJoinHandshake()
+                _events.tryEmit(RelayEvent.GroupJoinRejected(reqId = reqId, reason = reason))
+            }
         }
     }
 
     private fun activateRoom(room: ChatRoom) {
         cancelSearch()
         currentRoom = room
-        mqtt.subscribe(roomTopic(room.id))
+        mqtt.subscribe(activeRoomTopic(room))
         _events.tryEmit(RelayEvent.Matched(room))
     }
 
@@ -672,10 +1356,30 @@ class LiveRelayEngine(
                         ReplyQuote(
                             id = r.optString("id"),
                             text = rText.take(180),
-                            senderId = r.optString("senderId")
+                            senderId = r.optString("senderId"),
+                            senderAlias = MemberAliasPalette.sanitizeNickname(r.optString("senderAlias"))
                         )
                     } else null
                 }
+                val mentionsArr = json.optJSONArray("mentions")
+                val parsedMentions = if (mentionsArr != null) {
+                    buildList {
+                        for (i in 0 until mentionsArr.length().coerceAtMost(12)) {
+                            val id = mentionsArr.optString(i)
+                            if (id.isNotBlank()) add(id)
+                        }
+                    }
+                } else emptyList()
+
+                val senderAlias = if (room.isGroup) {
+                    MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                        .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                } else {
+                    MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                }
+                val senderColor = json.optInt("senderColorIndex", MemberAliasPalette.colorIndexForAnonId(senderId))
+                    .coerceIn(0, 7)
+
                 val msg = ChatMessage(
                     id = json.optString("id", CodeGenerator.messageId()),
                     roomId = room.id,
@@ -684,7 +1388,10 @@ class LiveRelayEngine(
                     text = json.optString("text"),
                     kind = json.optString("kind", MessageKind.TEXT.name),
                     createdAtMillis = json.optLong("ts", System.currentTimeMillis()),
-                    replyTo = parsedReply
+                    replyTo = parsedReply,
+                    senderAlias = senderAlias,
+                    senderColorIndex = senderColor,
+                    mentions = parsedMentions
                 )
                 if (msg.text.isNotBlank()) {
                     _events.tryEmit(RelayEvent.MessageReceived(msg))
@@ -705,8 +1412,114 @@ class LiveRelayEngine(
                     )
                 }
             }
+            "GROUP_SEEN" -> {
+                val msgId = json.optString("messageId")
+                val seenUpToTs = json.optLong("seenUpToTs", 0L)
+                val seenAtMs = json.optLong("seenAt", System.currentTimeMillis())
+                val alias = MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                    .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                if (seenUpToTs > 0L || msgId.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.GroupSeenReceived(
+                            senderId = senderId,
+                            senderAlias = alias,
+                            messageId = msgId,
+                            seenUpToTs = seenUpToTs,
+                            seenAtMs = seenAtMs
+                        )
+                    )
+                }
+            }
+            "GROUP_MEMBER_JOIN" -> {
+                val now = System.currentTimeMillis()
+                val alias = MemberAliasPalette.sanitizeNickname(json.optString("alias"))
+                    .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                val color = json.optInt("colorIndex", MemberAliasPalette.colorIndexForAnonId(senderId)).coerceIn(0, 7)
+                val joinedAt = json.optLong("joinedAtMs", now)
+                _events.tryEmit(
+                    RelayEvent.GroupMemberJoined(
+                        GroupMember(
+                            anonId = senderId,
+                            alias = alias,
+                            colorIndex = color,
+                            joinedAtMillis = joinedAt,
+                            lastHeartbeatMillis = now,
+                            isHost = false
+                        )
+                    )
+                )
+            }
+            "GROUP_HEARTBEAT" -> {
+                val now = System.currentTimeMillis()
+                val alias = MemberAliasPalette.sanitizeNickname(json.optString("alias"))
+                    .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                val color = json.optInt("colorIndex", MemberAliasPalette.colorIndexForAnonId(senderId)).coerceIn(0, 7)
+                val joinedAt = json.optLong("joinedAtMs", now)
+                val isHost = json.optBoolean("isHost", false)
+                val listeningMusic = json.optBoolean("listeningMusic", false)
+                _events.tryEmit(
+                    RelayEvent.GroupHeartbeatReceived(
+                        member = GroupMember(
+                            anonId = senderId,
+                            alias = alias,
+                            colorIndex = color,
+                            joinedAtMillis = joinedAt,
+                            lastHeartbeatMillis = now,
+                            isHost = isHost
+                        ),
+                        listeningMusic = listeningMusic
+                    )
+                )
+            }
+            "GROUP_LEAVE" -> {
+                val alias = MemberAliasPalette.sanitizeNickname(json.optString("alias"))
+                    .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                _events.tryEmit(RelayEvent.GroupMemberLeft(senderId = senderId, alias = alias))
+            }
+            "GROUP_MOD_KICK" -> {
+                val targetId = json.optString("targetId")
+                if (targetId.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.GroupModKickReceived(
+                            senderId = senderId,
+                            senderAlias = MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                                .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) },
+                            targetId = targetId,
+                            targetAlias = MemberAliasPalette.sanitizeNickname(json.optString("targetAlias"))
+                                .ifBlank { MemberAliasPalette.autoAliasForAnonId(targetId) }
+                        )
+                    )
+                }
+            }
+            "GROUP_VOTE_KICK" -> {
+                val targetId = json.optString("targetId")
+                if (targetId.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.GroupVoteKickReceived(
+                            senderId = senderId,
+                            senderAlias = MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                                .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) },
+                            targetId = targetId,
+                            targetAlias = MemberAliasPalette.sanitizeNickname(json.optString("targetAlias"))
+                                .ifBlank { MemberAliasPalette.autoAliasForAnonId(targetId) }
+                        )
+                    )
+                }
+            }
             "TYPING" -> {
-                _events.tryEmit(RelayEvent.PeerTyping(json.optBoolean("typing", false)))
+                if (room.isGroup) {
+                    val alias = MemberAliasPalette.sanitizeNickname(json.optString("senderAlias"))
+                        .ifBlank { MemberAliasPalette.autoAliasForAnonId(senderId) }
+                    _events.tryEmit(
+                        RelayEvent.GroupPeerTyping(
+                            senderId = senderId,
+                            senderAlias = alias,
+                            isTyping = json.optBoolean("typing", false)
+                        )
+                    )
+                } else {
+                    _events.tryEmit(RelayEvent.PeerTyping(json.optBoolean("typing", false)))
+                }
             }
             "GAME" -> {
                 val game = MiniGame.fromRaw(json.optString("game"))
@@ -862,17 +1675,23 @@ class LiveRelayEngine(
                 )
             }
             "LEAVE" -> {
-                mqtt.unsubscribe(roomTopic(room.id))
-                currentRoom = null
-                _events.tryEmit(RelayEvent.PeerLeft(room.id))
+                if (!room.isGroup) {
+                    mqtt.unsubscribe(activeRoomTopic(room))
+                    currentRoom = null
+                    _events.tryEmit(RelayEvent.PeerLeft(room.id))
+                }
             }
         }
     }
 
-    private fun roomTopic(roomId: String) = "$TOPIC_PREFIX/room/$roomId"
+    private fun activeRoomTopic(room: ChatRoom): String =
+        if (room.isGroup) "$TOPIC_PREFIX/groom/${room.id}" else "$TOPIC_PREFIX/room/${room.id}"
+
+    private fun groupCodeTopic(code: String) = "$TOPIC_PREFIX/groupcode/$code"
 
     private companion object {
         const val TOPIC_PREFIX = "talkstranges/v2"
         const val LOBBY_TOPIC = "$TOPIC_PREFIX/lobby"
+        const val GROUP_DIR_TOPIC = "$TOPIC_PREFIX/groups/directory"
     }
 }

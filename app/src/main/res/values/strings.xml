@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Talk Stranges</string>
+    <string name="groups_nav_label">Groups</string>
+    <string name="groups_title">Stranger circles.</string>
+    <string name="groups_subtitle">Join a live anonymous circle up to 12 people, or host your own room with a shareable code.</string>
+    <string name="groups_alias_label">YOUR CIRCLE ALIAS</string>
+    <string name="groups_nickname_placeholder">Optional nickname (or keep auto alias)</string>
+    <string name="groups_quick_join">Quick-join circle</string>
+    <string name="groups_create_circle">Create circle</string>
+    <string name="groups_code_label">JOIN BY 6-CHARACTER CIRCLE CODE</string>
+    <string name="groups_code_placeholder">CODE</string>
+    <string name="groups_join_action">Join</string>
+    <string name="groups_live_header">LIVE PUBLIC CIRCLES</string>
+    <string name="groups_empty_title">No public circles broadcasting right now</string>
+    <string name="groups_empty_subtitle">Tap Quick-join or Create circle to open the first late-night room — others will discover it live.</string>
 </resources>

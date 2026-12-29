@@ -20,10 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CompassCalibration
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CompassCalibration
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +64,9 @@ import com.example.ui.screens.AmbientSoundscapeSheet
 import com.example.ui.screens.BlindCardComposerSheet
 import com.example.ui.screens.ChatEndedScreen
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.CreateGroupSheet
+import com.example.ui.screens.GroupMembersSheet
+import com.example.ui.screens.GroupsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IcebreakerAndGamesSheet
 import com.example.ui.screens.NapkinSketchpadSheet
@@ -81,17 +86,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val deepLinkGroupCode = intent?.data?.getQueryParameter("group").orEmpty()
         setContent {
-            TalkStrangesApp()
+            TalkStrangesApp(initialGroupCode = deepLinkGroupCode)
         }
     }
 }
 
 @Composable
-private fun TalkStrangesApp() {
+private fun TalkStrangesApp(initialGroupCode: String = "") {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var prefillReconnectCode by remember { mutableStateOf("") }
+    var handledDeepLinkGroup by remember { mutableStateOf(false) }
 
     val vm: StrangersViewModel = viewModel(
         factory = viewModelFactory {
@@ -133,8 +140,17 @@ private fun TalkStrangesApp() {
         }
     }
 
+    LaunchedEffect(initialGroupCode, state.relayConnected) {
+        if (!handledDeepLinkGroup && initialGroupCode.isNotBlank() && state.relayConnected) {
+            handledDeepLinkGroup = true
+            vm.openGroupsTab()
+            vm.joinGroupByCode(initialGroupCode)
+        }
+    }
+
     val showBottomBar = when (state.destination) {
         AppDestination.HOME,
+        AppDestination.GROUPS,
         AppDestination.RECONNECT,
         AppDestination.SETTINGS -> true
         AppDestination.VAULT -> state.selectedVaultRoomId == null
@@ -185,6 +201,21 @@ private fun TalkStrangesApp() {
                                 label = { Text("Talk", style = MaterialTheme.typography.labelSmall) },
                                 colors = itemColors,
                                 modifier = Modifier.testTag("nav_talk")
+                            )
+
+                            NavigationBarItem(
+                                selected = state.destination == AppDestination.GROUPS,
+                                onClick = vm::openGroupsTab,
+                                icon = {
+                                    Icon(
+                                        imageVector = if (state.destination == AppDestination.GROUPS) Icons.Rounded.Groups else Icons.Outlined.Groups,
+                                        contentDescription = "Groups",
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                },
+                                label = { Text("Groups", style = MaterialTheme.typography.labelSmall) },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("nav_groups")
                             )
 
                             NavigationBarItem(
@@ -273,6 +304,23 @@ private fun TalkStrangesApp() {
                             onDismissError = vm::clearError
                         )
 
+                        AppDestination.GROUPS -> GroupsScreen(
+                            state = state,
+                            onBackHome = vm::navigateHome,
+                            onToggleTheme = vm::toggleTheme,
+                            onUpdateNickname = vm::updateNickname,
+                            onResetNickname = vm::clearNickname,
+                            onQuickJoin = vm::quickJoinGroup,
+                            onOpenCreateGroup = vm::openCreateGroupSheet,
+                            onJoinPublicGroup = vm::joinPublicGroup,
+                            onJoinByCode = vm::joinGroupByCode,
+                            onCancelJoining = vm::cancelGroupJoin,
+                            onReturnToActiveGroup = {
+                                state.activeRoom?.reconnectCode?.let { vm.joinGroupByCode(it) }
+                            },
+                            onDismissError = vm::clearError
+                        )
+
                         AppDestination.SEARCHING -> SearchingScreen(
                             state = state,
                             onCancel = vm::cancelSearch
@@ -308,19 +356,35 @@ private fun TalkStrangesApp() {
                             onNextGamePrompt = vm::nextGamePrompt,
                             onCloseGame = vm::closeMiniGame,
                             onOpenReport = vm::openReportDialog,
+                            onOpenGroupMembers = vm::openGroupMembersSheet,
+                            onSelectMention = vm::insertMentionIntoDraft,
                             onLeaveChat = { vm.leaveOrNext(findNextImmediately = false) },
                             onNextStranger = { vm.leaveOrNext(findNextImmediately = true) }
                         )
 
                         AppDestination.CHAT_ENDED -> ChatEndedScreen(
                             summary = state.endedSummary,
-                            onFindNext = vm::startSearch,
+                            onFindNext = {
+                                if (state.endedSummary?.isGroup == true) {
+                                    vm.openGroupsTab()
+                                    vm.quickJoinGroup()
+                                } else {
+                                    vm.startSearch()
+                                }
+                            },
                             onOpenSavedChat = { roomId -> vm.openVault(roomId) },
                             onReconnectWithCode = { code ->
                                 prefillReconnectCode = code
                                 vm.openReconnect()
                             },
-                            onBackHome = vm::navigateHome,
+                            onRejoinGroupWithCode = vm::joinGroupByCode,
+                            onBackHome = {
+                                if (state.endedSummary?.isGroup == true) {
+                                    vm.openGroupsTab()
+                                } else {
+                                    vm.navigateHome()
+                                }
+                            },
                             onReport = vm::openReportDialog,
                             onCopiedFeedback = {
                                 scope.launch { snackbarHostState.showSnackbar("Code copied") }
@@ -344,6 +408,7 @@ private fun TalkStrangesApp() {
                                 prefillReconnectCode = code
                                 vm.openReconnect()
                             },
+                            onRejoinGroupWithCode = vm::joinGroupByCode,
                             onCopiedFeedback = {
                                 scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
                             }
@@ -369,6 +434,7 @@ private fun TalkStrangesApp() {
         if (state.showIcebreakerSheet) {
             IcebreakerAndGamesSheet(
                 inLiveChat = state.destination == AppDestination.CHAT,
+                isGroupChat = state.activeRoom?.isGroup == true,
                 peerSketchOpen = state.peerSketchOpen,
                 activeAmbientSound = state.activeAmbientSound,
                 activeSharedTrackTitle = state.sharedMusic.activeTrack?.title,
@@ -395,6 +461,36 @@ private fun TalkStrangesApp() {
                 onOpenSketchpad = vm::openSketchpadSheet,
                 onOpenAmbient = vm::openAmbientSheet,
                 onOpenTrustCapsule = { vm.openTrustCapsuleSheet(null) }
+            )
+        }
+
+        if (state.showCreateGroupSheet) {
+            CreateGroupSheet(
+                initialTopic = state.topic,
+                onDismiss = vm::closeCreateGroupSheet,
+                onCreateGroup = vm::createGroupRoom
+            )
+        }
+
+        val activeGroupRoom = state.activeRoom?.takeIf { it.isGroup }
+        if (state.showGroupMembersSheet && activeGroupRoom != null) {
+            GroupMembersSheet(
+                room = activeGroupRoom,
+                members = state.groupMembers,
+                myAnonId = state.myAnonId,
+                mutedIds = state.groupMutedIds,
+                voteKicks = state.groupVoteKicks,
+                voteThreshold = vm.voteKickThreshold(state.groupMembers.size),
+                isDarkTheme = state.darkMode,
+                onDismiss = vm::closeGroupMembersSheet,
+                onCopiedFeedback = {
+                    scope.launch { snackbarHostState.showSnackbar("Circle code copied") }
+                },
+                onMentionMember = vm::insertMentionIntoDraft,
+                onToggleMuteMember = vm::toggleMuteGroupMember,
+                onHostKickMember = vm::hostKickGroupMember,
+                onVoteKickMember = vm::voteKickGroupMember,
+                onReportMember = vm::openReportForGroupMember
             )
         }
 
@@ -463,6 +559,8 @@ private fun TalkStrangesApp() {
 
         if (state.showReportDialog) {
             ReportAndBlockDialog(
+                targetAlias = state.reportTargetOverride?.alias,
+                isGroupChat = state.activeRoom?.isGroup == true || state.endedSummary?.isGroup == true,
                 onDismiss = vm::closeReportDialog,
                 onSubmit = vm::submitReport
             )

@@ -72,6 +72,7 @@ private const val GAMES_MODE_KEY = "__GAMES__"
 @Composable
 fun IcebreakerAndGamesSheet(
     inLiveChat: Boolean,
+    isGroupChat: Boolean = false,
     peerSketchOpen: Boolean,
     activeAmbientSound: AmbientSound,
     activeSharedTrackTitle: String?,
@@ -234,56 +235,82 @@ fun IcebreakerAndGamesSheet(
 
                 Spacer(Modifier.height(10.dp))
 
-                // --- Minimal 2x2 Bento Tiles (Zero Clutter, Bold Labels) ---
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    RitualBentoTile(
-                        icon = Icons.Outlined.VisibilityOff,
-                        title = "Blind Q&A",
-                        meta = "Reveal together",
-                        isLive = false,
-                        testTag = "tray_open_blind_card",
-                        onClick = onOpenBlindCard,
-                        modifier = Modifier.weight(1f)
-                    )
-                    RitualBentoTile(
-                        icon = Icons.Outlined.Draw,
-                        title = "Napkin",
-                        meta = if (peerSketchOpen) "Peer drawing" else "Live sketch",
-                        isLive = peerSketchOpen,
-                        testTag = "tray_open_sketchpad",
-                        onClick = onOpenSketchpad,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                // --- Minimal Bento Tiles (Group-safe rituals in Circles, full 2x2 in 1-on-1) ---
+                val ambientLive = activeAmbientSound != AmbientSound.NONE
+                if (isGroupChat) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RitualBentoTile(
+                            icon = Icons.Outlined.Draw,
+                            title = "Napkin",
+                            meta = if (peerSketchOpen) "Circle drawing" else "Live sketch",
+                            isLive = peerSketchOpen,
+                            testTag = "tray_open_sketchpad",
+                            onClick = onOpenSketchpad,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RitualBentoTile(
+                            icon = Icons.Outlined.GraphicEq,
+                            title = "Atmosphere",
+                            meta = if (ambientLive) activeAmbientSound.shortLabel else "Rain & vinyl",
+                            isLive = ambientLive,
+                            testTag = "tray_open_ambient",
+                            onClick = onOpenAmbient,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RitualBentoTile(
+                            icon = Icons.Outlined.VisibilityOff,
+                            title = "Blind Q&A",
+                            meta = "Reveal together",
+                            isLive = false,
+                            testTag = "tray_open_blind_card",
+                            onClick = onOpenBlindCard,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RitualBentoTile(
+                            icon = Icons.Outlined.Draw,
+                            title = "Napkin",
+                            meta = if (peerSketchOpen) "Peer drawing" else "Live sketch",
+                            isLive = peerSketchOpen,
+                            testTag = "tray_open_sketchpad",
+                            onClick = onOpenSketchpad,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
-                Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(10.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val ambientLive = activeAmbientSound != AmbientSound.NONE
-                    RitualBentoTile(
-                        icon = Icons.Outlined.GraphicEq,
-                        title = "Atmosphere",
-                        meta = if (ambientLive) activeAmbientSound.shortLabel else "Rain & vinyl",
-                        isLive = ambientLive,
-                        testTag = "tray_open_ambient",
-                        onClick = onOpenAmbient,
-                        modifier = Modifier.weight(1f)
-                    )
-                    RitualBentoTile(
-                        icon = Icons.Outlined.Lock,
-                        title = "Capsule",
-                        meta = "Mutual unlock",
-                        isLive = false,
-                        testTag = "tray_open_capsule",
-                        onClick = onOpenTrustCapsule,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RitualBentoTile(
+                            icon = Icons.Outlined.GraphicEq,
+                            title = "Atmosphere",
+                            meta = if (ambientLive) activeAmbientSound.shortLabel else "Rain & vinyl",
+                            isLive = ambientLive,
+                            testTag = "tray_open_ambient",
+                            onClick = onOpenAmbient,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RitualBentoTile(
+                            icon = Icons.Outlined.Lock,
+                            title = "Capsule",
+                            meta = "Mutual unlock",
+                            isLive = false,
+                            testTag = "tray_open_capsule",
+                            onClick = onOpenTrustCapsule,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(26.dp))
@@ -556,6 +583,8 @@ private fun ModeFilterPill(
 
 @Composable
 fun ReportAndBlockDialog(
+    targetAlias: String? = null,
+    isGroupChat: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (ReportReason, String, Boolean) -> Unit,
 ) {
@@ -567,7 +596,11 @@ fun ReportAndBlockDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Report stranger",
+                text = when {
+                    !targetAlias.isNullOrBlank() -> "Report $targetAlias"
+                    isGroupChat -> "Report circle"
+                    else -> "Report stranger"
+                },
                 style = MaterialTheme.typography.headlineSmall
             )
         },
@@ -621,7 +654,11 @@ fun ReportAndBlockDialog(
                         onCheckedChange = { alsoBlock = it }
                     )
                     Text(
-                        text = "Block & move to next person",
+                        text = when {
+                            !targetAlias.isNullOrBlank() -> "Block $targetAlias on this device"
+                            isGroupChat -> "Leave circle after reporting"
+                            else -> "Block & move to next person"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

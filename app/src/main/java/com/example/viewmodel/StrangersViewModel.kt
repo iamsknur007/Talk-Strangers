@@ -9,6 +9,10 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRoom
 import com.example.data.ChatTopic
 import com.example.data.CodeGenerator
+import com.example.data.GroupMember
+import com.example.data.GroupRoomSummary
+import com.example.data.GroupSeenEntry
+import com.example.data.MemberAliasPalette
 import com.example.data.MessageKind
 import com.example.data.MiniGame
 import com.example.data.MusicSourceType
@@ -45,14 +49,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
 
 enum class AppDestination {
     HOME,
+    GROUPS,
     SEARCHING,
     CHAT,
     CHAT_ENDED,
@@ -69,11 +76,15 @@ data class EndedSummary(
     val messageCount: Int,
     val endedByMe: Boolean,
     val peerUid: String?,
+    val isGroup: Boolean = false,
+    val groupTitle: String = "",
+    val peakMembers: Int = 2,
 )
 
 data class StrangersUiState(
     val destination: AppDestination = AppDestination.HOME,
     val myAnonId: String = "",
+    val nickname: String = "",
     val relayConnected: Boolean = false,
     val darkMode: Boolean = true,
     val soundEnabled: Boolean = true,
@@ -90,6 +101,20 @@ data class StrangersUiState(
     val activeTicketCode: String? = null,
     val activeReconnectCode: String? = null,
     val searchSeconds: Long = 0L,
+    // Group Directory & Active Circle Roster
+    val publicGroups: List<GroupRoomSummary> = emptyList(),
+    val groupMembers: List<GroupMember> = emptyList(),
+    val groupBannedIds: Set<String> = emptySet(),
+    val groupMutedIds: Set<String> = emptySet(),
+    val groupVoteKicks: Map<String, Set<String>> = emptyMap(),
+    val groupSeenByPeer: Map<String, GroupSeenEntry> = emptyMap(),
+    val groupTypingPeers: Map<String, String> = emptyMap(),
+    val groupMusicListeners: Set<String> = emptySet(),
+    val isJoiningGroup: Boolean = false,
+    val joiningGroupLabel: String? = null,
+    val showCreateGroupSheet: Boolean = false,
+    val showGroupMembersSheet: Boolean = false,
+    val reportTargetOverride: GroupMember? = null,
     // Active chat session
     val activeRoomId: String? = null,
     val activeRoom: ChatRoom? = null,
@@ -174,13 +199,38 @@ class StrangersViewModel(
     private var typingResetJob: Job? = null
     private var vaultMessagesJob: Job? = null
     private var musicSearchJob: Job? = null
+    private var directoryPruneJob: Job? = null
+    private var groupLifecycleJob: Job? = null
     private var lastTypingSent = false
 
     init {
         observeLocalPrefs()
         observeEncryptedVault()
         bootstrapRelay()
+        startDirectoryPruneLoop()
     }
+
+    private fun startDirectoryPruneLoop() {
+        directoryPruneJob?.cancel()
+        directoryPruneJob = viewModelScope.launch {
+            while (isActive) {
+                delay(3000L)
+                val cutoff = System.currentTimeMillis() - 11_500L
+                _uiState.update { st ->
+                    val filtered = st.publicGroups.filter {
+                        it.lastSeenMillis >= cutoff && !st.blockedUids.contains(it.hostId)
+                    }
+                    if (filtered.size == st.publicGroups.size) st else st.copy(publicGroups = filtered)
+                }
+            }
+        }
+    }
+
+    fun myResolvedAlias(state: StrangersUiState = _uiState.value): String =
+        MemberAliasPalette.resolveAlias(state.myAnonId, state.nickname)
+
+    fun myColorIndex(state: StrangersUiState = _uiState.value): Int =
+        MemberAliasPalette.colorIndexForAnonId(state.myAnonId)
 
     private fun bootstrapRelay() {
         viewModelScope.launch {
@@ -211,7 +261,16 @@ class StrangersViewModel(
         viewModelScope.launch {
             prefsStore.prefsFlow.collect { prefs ->
                 _uiState.update { state ->
+                    val nextNick = prefs.nickname
+                    val nextAlias = MemberAliasPalette.resolveAlias(state.myAnonId, nextNick)
+                    val updatedMembers = if (state.activeRoom?.isGroup == true) {
+                        state.groupMembers.map {
+                            if (it.anonId == state.myAnonId) it.copy(alias = nextAlias) else it
+                        }
+                    } else state.groupMembers
                     state.copy(
+                        nickname = nextNick,
+                        groupMembers = updatedMembers,
                         darkMode = prefs.darkMode,
                         soundEnabled = prefs.soundEnabled,
                         region = prefs.region,
@@ -236,6 +295,8 @@ class StrangersViewModel(
     }
 
     private fun resetRoomRitualMemory() {
+        groupLifecycleJob?.cancel()
+        groupLifecycleJob = null
         ambientEngine.updateState(AmbientSound.NONE, muted = false, ducked = false)
         streamAudioPlayer.stop()
         musicSearchJob?.cancel()
@@ -284,28 +345,71 @@ class StrangersViewModel(
                 enterRoom(event.room)
             }
             is RelayEvent.MessageReceived -> {
-                val room = _uiState.value.activeRoom ?: return
+                val curState = _uiState.value
+                val room = curState.activeRoom ?: return
                 if (event.message.roomId != room.id) return
-                val alreadyExists = _uiState.value.messages.any { it.id == event.message.id }
-                val updatedList = (_uiState.value.messages + event.message)
+                if (room.isGroup) {
+                    val sid = event.message.senderId
+                    if (sid in curState.groupMutedIds || sid in curState.blockedUids || sid in curState.groupBannedIds) {
+                        return
+                    }
+                }
+                val alreadyExists = curState.messages.any { it.id == event.message.id }
+                val updatedList = (curState.messages + event.message)
                     .distinctBy { it.id }
                     .sortedBy { it.createdAtMillis }
                 val isPinnedSketch = MessageKind.fromRaw(event.message.kind) == MessageKind.NAPKIN_SKETCH
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val nextMembers = if (room.isGroup && event.message.senderAlias.isNotBlank()) {
+                        val now = System.currentTimeMillis()
+                        val exists = st.groupMembers.any { it.anonId == event.message.senderId }
+                        if (exists) {
+                            st.groupMembers.map {
+                                if (it.anonId == event.message.senderId) {
+                                    it.copy(
+                                        alias = event.message.senderAlias,
+                                        colorIndex = event.message.senderColorIndex,
+                                        lastHeartbeatMillis = now
+                                    )
+                                } else it
+                            }
+                        } else {
+                            st.groupMembers + GroupMember(
+                                anonId = event.message.senderId,
+                                alias = event.message.senderAlias,
+                                colorIndex = event.message.senderColorIndex,
+                                joinedAtMillis = now,
+                                lastHeartbeatMillis = now,
+                                isHost = event.message.senderId == room.hostId
+                            )
+                        }
+                    } else st.groupMembers
+
+                    st.copy(
                         messages = updatedList,
-                        isStrangerTyping = false,
-                        sketchStrokes = if (isPinnedSketch) emptyList() else it.sketchStrokes,
-                        peerSketchCursor = if (isPinnedSketch) null else it.peerSketchCursor
+                        groupMembers = nextMembers,
+                        isStrangerTyping = if (room.isGroup) (st.groupTypingPeers - event.message.senderId).isNotEmpty() else false,
+                        groupTypingPeers = if (room.isGroup) (st.groupTypingPeers - event.message.senderId) else st.groupTypingPeers,
+                        sketchStrokes = if (isPinnedSketch) emptyList() else st.sketchStrokes,
+                        peerSketchCursor = if (isPinnedSketch) null else st.peerSketchCursor
                     )
                 }
                 if (!alreadyExists && _uiState.value.soundEnabled) {
-                    chatSoundEngine.playIncomingChime()
+                    val myAlias = myResolvedAlias()
+                    val mentionedMe = room.isGroup && (
+                        curState.myAnonId in event.message.mentions ||
+                            event.message.text.contains("@$myAlias", ignoreCase = true)
+                        )
+                    if (mentionedMe) {
+                        chatSoundEngine.playMentionChime()
+                    } else {
+                        chatSoundEngine.playIncomingChime()
+                    }
                 }
                 markLatestIncomingSeenIfVisible()
                 viewModelScope.launch {
                     vaultRepository.saveEncryptedMessage(
-                        room = room,
+                        room = _uiState.value.activeRoom ?: room,
                         message = event.message,
                         totalMessageCount = updatedList.size,
                         durationSeconds = _uiState.value.chatSeconds
@@ -324,6 +428,123 @@ class StrangersViewModel(
             }
             is RelayEvent.PeerTyping -> {
                 _uiState.update { it.copy(isStrangerTyping = event.isTyping) }
+            }
+            is RelayEvent.GroupBeaconReceived -> {
+                _uiState.update { st ->
+                    if (st.blockedUids.contains(event.summary.hostId)) return@update st
+                    val others = st.publicGroups.filterNot { it.roomId == event.summary.roomId }
+                    val merged = (listOf(event.summary) + others)
+                        .sortedWith(
+                            compareByDescending<GroupRoomSummary> { it.topic == st.topic && st.topic != ChatTopic.ANY }
+                                .thenByDescending { it.region == st.region }
+                                .thenByDescending { it.memberCount < it.maxMembers }
+                                .thenByDescending { it.memberCount }
+                                .thenByDescending { it.lastSeenMillis }
+                        )
+                        .take(40)
+                    st.copy(publicGroups = merged)
+                }
+            }
+            is RelayEvent.GroupBeaconClosed -> {
+                _uiState.update { st ->
+                    st.copy(publicGroups = st.publicGroups.filterNot { it.roomId == event.roomId })
+                }
+            }
+            is RelayEvent.GroupJoinRequestReceived -> {
+                handleIncomingGroupJoinRequest(event)
+            }
+            is RelayEvent.GroupJoined -> {
+                if (_uiState.value.soundEnabled) {
+                    chatSoundEngine.playMatchChime()
+                }
+                enterGroupRoom(
+                    room = event.room,
+                    members = event.members,
+                    bannedIds = event.bannedIds,
+                    initialAmbient = event.initialAmbient,
+                    initialMusic = event.initialMusic
+                )
+            }
+            is RelayEvent.GroupJoinRejected -> {
+                val msg = when (event.reason) {
+                    "FULL" -> "That circle just filled up — join another or start a fresh one."
+                    "BANNED" -> "You cannot rejoin this circle."
+                    else -> "Could not join that circle right now."
+                }
+                _uiState.update {
+                    it.copy(
+                        isJoiningGroup = false,
+                        joiningGroupLabel = null,
+                        errorBanner = msg,
+                        snackbarMessage = msg
+                    )
+                }
+            }
+            is RelayEvent.GroupJoinTimedOut -> {
+                val st = _uiState.value
+                if (event.fallbackCreate) {
+                    _uiState.update { it.copy(isJoiningGroup = false, joiningGroupLabel = null) }
+                    createGroupRoom(
+                        title = "",
+                        isPublic = true,
+                        maxMembers = 8,
+                        topic = st.topic
+                    )
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isJoiningGroup = false,
+                            joiningGroupLabel = null,
+                            snackbarMessage = "No active circle responded for that code right now"
+                        )
+                    }
+                }
+            }
+            is RelayEvent.GroupMemberJoined -> {
+                handleGroupMemberJoined(event.member)
+            }
+            is RelayEvent.GroupHeartbeatReceived -> {
+                handleGroupHeartbeat(event.member, event.listeningMusic)
+            }
+            is RelayEvent.GroupMemberLeft -> {
+                handleGroupMemberLeft(event.senderId, event.alias)
+            }
+            is RelayEvent.GroupSeenReceived -> {
+                val room = _uiState.value.activeRoom ?: return
+                if (!room.isGroup) return
+                _uiState.update { st ->
+                    val prev = st.groupSeenByPeer[event.senderId]
+                    val nextTs = maxOf(prev?.seenUpToTs ?: 0L, event.seenUpToTs)
+                    val entry = GroupSeenEntry(
+                        peerId = event.senderId,
+                        alias = event.senderAlias,
+                        seenUpToTs = nextTs,
+                        seenAtMillis = event.seenAtMs
+                    )
+                    st.copy(groupSeenByPeer = st.groupSeenByPeer + (event.senderId to entry))
+                }
+            }
+            is RelayEvent.GroupPeerTyping -> {
+                val room = _uiState.value.activeRoom ?: return
+                if (!room.isGroup) return
+                if (event.senderId in _uiState.value.groupMutedIds || event.senderId in _uiState.value.blockedUids) return
+                _uiState.update { st ->
+                    val nextMap = if (event.isTyping) {
+                        st.groupTypingPeers + (event.senderId to event.senderAlias)
+                    } else {
+                        st.groupTypingPeers - event.senderId
+                    }
+                    st.copy(
+                        groupTypingPeers = nextMap,
+                        isStrangerTyping = nextMap.isNotEmpty()
+                    )
+                }
+            }
+            is RelayEvent.GroupModKickReceived -> {
+                handleGroupModKick(event)
+            }
+            is RelayEvent.GroupVoteKickReceived -> {
+                handleGroupVoteKick(event)
             }
             is RelayEvent.GameUpdated -> {
                 val room = _uiState.value.activeRoom ?: return
@@ -555,12 +776,28 @@ class StrangersViewModel(
                 if (_uiState.value.activeRoom == null) return
                 _uiState.update { st ->
                     if (st.sharedMusic.activeTrack == null) st
-                    else st.copy(
-                        sharedMusic = st.sharedMusic.copy(peerListening = event.joined),
-                        snackbarMessage = if (event.joined && !st.sharedMusic.peerListening)
-                            "Stranger tuned into the track with you"
-                        else st.snackbarMessage
-                    )
+                    else {
+                        val nextListeners = if (event.joined) {
+                            st.groupMusicListeners + event.senderId
+                        } else {
+                            st.groupMusicListeners - event.senderId
+                        }
+                        val count = if (st.activeRoom?.isGroup == true) {
+                            (if (st.sharedMusic.hasJoinedListening) 1 else 0) +
+                                nextListeners.count { id -> id != st.myAnonId && st.groupMembers.any { it.anonId == id } }
+                        } else 0
+                        st.copy(
+                            groupMusicListeners = nextListeners,
+                            sharedMusic = st.sharedMusic.copy(
+                                peerListening = if (st.activeRoom?.isGroup == true) nextListeners.isNotEmpty() else event.joined,
+                                listenerCount = count
+                            ),
+                            snackbarMessage = if (event.joined && !st.sharedMusic.peerListening)
+                                if (st.activeRoom?.isGroup == true) "A circle member tuned into the track"
+                                else "Stranger tuned into the track with you"
+                            else st.snackbarMessage
+                        )
+                    }
                 }
                 val cur = _uiState.value.sharedMusic
                 val track = cur.activeTrack
@@ -1395,11 +1632,30 @@ class StrangersViewModel(
             cancelSearch()
             return
         }
+        relayEngine?.cancelGroupJoinHandshake()
         resetRoomRitualMemory()
         vaultMessagesJob?.cancel()
         _uiState.update {
             it.copy(
                 destination = AppDestination.HOME,
+                isJoiningGroup = false,
+                joiningGroupLabel = null,
+                selectedVaultRoomId = null,
+                selectedVaultMessages = emptyList(),
+                errorBanner = null
+            )
+        }
+    }
+
+    fun openGroupsTab() {
+        if (_uiState.value.destination == AppDestination.SEARCHING) {
+            relayEngine?.cancelSearch()
+            timerJob?.cancel()
+        }
+        vaultMessagesJob?.cancel()
+        _uiState.update {
+            it.copy(
+                destination = AppDestination.GROUPS,
                 selectedVaultRoomId = null,
                 selectedVaultMessages = emptyList(),
                 errorBanner = null
@@ -1510,18 +1766,54 @@ class StrangersViewModel(
     private fun markLatestIncomingSeenIfVisible() {
         val state = _uiState.value
         val engine = relayEngine ?: return
-        if (state.activeRoom == null || state.destination != AppDestination.CHAT || !state.isAppInForeground) {
+        val room = state.activeRoom ?: return
+        if (state.destination != AppDestination.CHAT || !state.isAppInForeground) {
             return
         }
-        val latestIncoming = state.messages.lastOrNull { !it.isMine && it.senderId != state.myAnonId } ?: return
+        val latestIncoming = state.messages.lastOrNull {
+            !it.isMine &&
+                it.senderId != state.myAnonId &&
+                MessageKind.fromRaw(it.kind) != MessageKind.SYSTEM
+        } ?: return
         val ts = latestIncoming.createdAtMillis
         if (ts <= lastAckedIncomingTs) return
         lastAckedIncomingTs = ts
-        engine.sendMessageSeen(
-            messageId = latestIncoming.id,
-            seenUpToTs = ts,
-            seenAtMs = System.currentTimeMillis()
-        )
+        val now = System.currentTimeMillis()
+        if (room.isGroup) {
+            engine.sendGroupSeen(
+                senderAlias = myResolvedAlias(state),
+                messageId = latestIncoming.id,
+                seenUpToTs = ts,
+                seenAtMs = now
+            )
+        } else {
+            engine.sendMessageSeen(
+                messageId = latestIncoming.id,
+                seenUpToTs = ts,
+                seenAtMs = now
+            )
+        }
+    }
+
+    fun updateNickname(raw: String) {
+        val clean = MemberAliasPalette.sanitizeNickname(raw)
+        _uiState.update { st ->
+            val nextAlias = MemberAliasPalette.resolveAlias(st.myAnonId, clean)
+            val updatedMembers = if (st.activeRoom?.isGroup == true) {
+                st.groupMembers.map {
+                    if (it.anonId == st.myAnonId) it.copy(alias = nextAlias) else it
+                }
+            } else st.groupMembers
+            st.copy(nickname = clean, groupMembers = updatedMembers)
+        }
+        viewModelScope.launch { prefsStore.setNickname(clean) }
+    }
+
+    fun clearNickname() {
+        updateNickname("")
+        _uiState.update {
+            it.copy(snackbarMessage = "Using auto alias: ${MemberAliasPalette.autoAliasForAnonId(it.myAnonId)}")
+        }
     }
 
     fun selectRegion(region: Region) {
@@ -1700,7 +1992,7 @@ class StrangersViewModel(
         }
     }
 
-    // --- Active Chat Room ---
+    // --- Active Chat Room & Stranger Group Circles ---
     private fun enterRoom(room: ChatRoom) {
         resetRoomRitualMemory()
         timerJob?.cancel()
@@ -1710,6 +2002,18 @@ class StrangersViewModel(
                 activeTicketId = null,
                 activeTicketCode = null,
                 activeReconnectCode = null,
+                isJoiningGroup = false,
+                joiningGroupLabel = null,
+                groupMembers = emptyList(),
+                groupBannedIds = emptySet(),
+                groupMutedIds = emptySet(),
+                groupVoteKicks = emptyMap(),
+                groupSeenByPeer = emptyMap(),
+                groupTypingPeers = emptyMap(),
+                groupMusicListeners = emptySet(),
+                showCreateGroupSheet = false,
+                showGroupMembersSheet = false,
+                reportTargetOverride = null,
                 activeRoomId = room.id,
                 activeRoom = room,
                 messages = emptyList(),
@@ -1739,6 +2043,817 @@ class StrangersViewModel(
         }
     }
 
+    // --- Group Circle Actions & Lifecycle ---
+
+    fun openCreateGroupSheet() {
+        _uiState.update { it.copy(showCreateGroupSheet = true, errorBanner = null) }
+    }
+
+    fun closeCreateGroupSheet() {
+        _uiState.update { it.copy(showCreateGroupSheet = false) }
+    }
+
+    fun openGroupMembersSheet() {
+        if (_uiState.value.activeRoom?.isGroup == true) {
+            _uiState.update { it.copy(showGroupMembersSheet = true) }
+        }
+    }
+
+    fun closeGroupMembersSheet() {
+        _uiState.update { it.copy(showGroupMembersSheet = false) }
+    }
+
+    fun createGroupRoom(
+        title: String,
+        isPublic: Boolean,
+        maxMembers: Int,
+        topic: ChatTopic,
+    ) {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        val now = System.currentTimeMillis()
+        val roomCode = CodeGenerator.returnCode()
+        val cleanMax = maxMembers.coerceIn(3, 12)
+        val cleanTitle = MemberAliasPalette.sanitizeGroupTitle(title, topic)
+        val myAlias = myResolvedAlias(state)
+        val myColor = myColorIndex(state)
+
+        val selfMember = GroupMember(
+            anonId = state.myAnonId,
+            alias = myAlias,
+            colorIndex = myColor,
+            joinedAtMillis = now,
+            lastHeartbeatMillis = now,
+            isHost = true
+        )
+
+        val room = ChatRoom(
+            id = CodeGenerator.groupRoomId(),
+            participantUids = listOf(state.myAnonId),
+            status = "ACTIVE",
+            region = state.region.name,
+            language = state.language.name,
+            topic = topic.name,
+            reconnectCode = roomCode,
+            roomKeyBase64 = CodeGenerator.generateRoomKeyBase64(),
+            createdAtMillis = now,
+            isGroup = true,
+            title = cleanTitle,
+            isPublic = isPublic,
+            maxMembers = cleanMax,
+            hostId = state.myAnonId,
+            peakMembers = 1
+        )
+
+        engine.hostCreateGroupRoom(room)
+        if (state.soundEnabled) {
+            chatSoundEngine.playMatchChime()
+        }
+        enterGroupRoom(
+            room = room,
+            members = listOf(selfMember),
+            bannedIds = emptySet(),
+            initialAmbient = AmbientSound.NONE,
+            initialMusic = null
+        )
+        if (isPublic) {
+            engine.publishPublicGroupBeacon(
+                room = room,
+                hostAlias = myAlias,
+                memberCount = 1,
+                activeMusicTitle = ""
+            )
+            // Also mirror our own public circle in local directory when viewing Groups later
+            val summary = GroupRoomSummary(
+                roomId = room.id,
+                groupCode = room.reconnectCode,
+                title = room.title,
+                region = state.region,
+                language = state.language,
+                topic = topic,
+                hostId = state.myAnonId,
+                hostAlias = myAlias,
+                maxMembers = cleanMax,
+                memberCount = 1
+            )
+            _uiState.update { st ->
+                st.copy(publicGroups = listOf(summary) + st.publicGroups.filterNot { it.roomId == room.id })
+            }
+        }
+    }
+
+    fun quickJoinGroup() {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        if (state.isJoiningGroup) return
+        val cutoff = System.currentTimeMillis() - 11_500L
+        val openRooms = state.publicGroups.filter { g ->
+            g.lastSeenMillis >= cutoff &&
+                g.memberCount < g.maxMembers &&
+                !state.blockedUids.contains(g.hostId)
+        }
+        val candidate = openRooms.firstOrNull { g ->
+            val regionOk = state.region == g.region || state.region == Region.GLOBAL || g.region == Region.GLOBAL
+            val langOk = state.language == ChatLanguage.BOTH || g.language == ChatLanguage.BOTH || state.language == g.language
+            val topicOk = state.topic == ChatTopic.ANY || g.topic == state.topic
+            regionOk && langOk && topicOk
+        } ?: openRooms.firstOrNull()
+
+        if (candidate != null) {
+            _uiState.update {
+                it.copy(
+                    isJoiningGroup = true,
+                    joiningGroupLabel = "Joining ${candidate.title} (#${candidate.groupCode})…",
+                    errorBanner = null
+                )
+            }
+            engine.requestJoinPublicGroup(
+                summary = candidate,
+                myAlias = myResolvedAlias(state),
+                myColorIndex = myColorIndex(state),
+                fallbackCreate = true
+            )
+        } else {
+            createGroupRoom(
+                title = "",
+                isPublic = true,
+                maxMembers = 8,
+                topic = state.topic
+            )
+        }
+    }
+
+    fun joinPublicGroup(summary: GroupRoomSummary) {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        if (state.isJoiningGroup) return
+        if (summary.memberCount >= summary.maxMembers) {
+            _uiState.update { it.copy(snackbarMessage = "That circle is full (${summary.memberCount}/${summary.maxMembers})") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isJoiningGroup = true,
+                joiningGroupLabel = "Joining ${summary.title} (#${summary.groupCode})…",
+                errorBanner = null
+            )
+        }
+        engine.requestJoinPublicGroup(
+            summary = summary,
+            myAlias = myResolvedAlias(state),
+            myColorIndex = myColorIndex(state),
+            fallbackCreate = false
+        )
+    }
+
+    fun joinGroupByCode(rawCode: String) {
+        val cleanCode = CodeGenerator.normalizeCode(rawCode)
+        if (cleanCode.length != 6) {
+            _uiState.update { it.copy(errorBanner = "Enter a valid 6-character Circle Code") }
+            return
+        }
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        val activeRoom = state.activeRoom
+        if (activeRoom != null && activeRoom.isGroup && activeRoom.reconnectCode == cleanCode) {
+            _uiState.update { it.copy(destination = AppDestination.CHAT) }
+            return
+        }
+        val knownPublic = state.publicGroups.firstOrNull { it.groupCode == cleanCode }
+        _uiState.update {
+            it.copy(
+                destination = if (it.destination == AppDestination.CHAT) it.destination else AppDestination.GROUPS,
+                isJoiningGroup = true,
+                joiningGroupLabel = "Connecting to circle #$cleanCode…",
+                errorBanner = null
+            )
+        }
+        engine.requestJoinGroupByCode(
+            code = cleanCode,
+            myAlias = myResolvedAlias(state),
+            myColorIndex = myColorIndex(state),
+            knownHostId = knownPublic?.hostId,
+            knownRoomId = knownPublic?.roomId
+        )
+    }
+
+    fun cancelGroupJoin() {
+        relayEngine?.cancelGroupJoinHandshake()
+        _uiState.update {
+            it.copy(
+                isJoiningGroup = false,
+                joiningGroupLabel = null
+            )
+        }
+    }
+
+    private fun enterGroupRoom(
+        room: ChatRoom,
+        members: List<GroupMember>,
+        bannedIds: Set<String>,
+        initialAmbient: AmbientSound,
+        initialMusic: RelayEvent.MusicSyncReceived?,
+    ) {
+        resetRoomRitualMemory()
+        timerJob?.cancel()
+
+        val initialSharedMusic = if (initialMusic?.track != null) {
+            SharedMusicState(
+                activeTrack = initialMusic.track,
+                isPlaying = initialMusic.isPlaying,
+                anchorPositionSec = initialMusic.positionSec,
+                anchorEpochMs = initialMusic.updatedAtMs,
+                initiatedByMe = false,
+                hasJoinedListening = false,
+                peerListening = true,
+                listenerCount = 1
+            )
+        } else {
+            SharedMusicState()
+        }
+
+        val welcomeSystemMsg = ChatMessage(
+            id = CodeGenerator.messageId(),
+            roomId = room.id,
+            senderId = "system",
+            isMine = false,
+            text = if (room.hostId == _uiState.value.myAnonId)
+                "Circle \"${room.title}\" is live · Share code #${room.reconnectCode} (up to ${room.maxMembers} people)"
+            else
+                "Joined \"${room.title}\" (#${room.reconnectCode}) as ${myResolvedAlias()}",
+            kind = MessageKind.SYSTEM.name,
+            createdAtMillis = System.currentTimeMillis()
+        )
+
+        _uiState.update {
+            it.copy(
+                destination = AppDestination.CHAT,
+                activeTicketId = null,
+                activeTicketCode = null,
+                activeReconnectCode = null,
+                isJoiningGroup = false,
+                joiningGroupLabel = null,
+                showCreateGroupSheet = false,
+                showGroupMembersSheet = false,
+                reportTargetOverride = null,
+                activeRoomId = room.id,
+                activeRoom = room.copy(peakMembers = maxOf(room.peakMembers, members.size)),
+                groupMembers = members,
+                groupBannedIds = bannedIds,
+                groupMutedIds = emptySet(),
+                groupVoteKicks = emptyMap(),
+                groupSeenByPeer = emptyMap(),
+                groupTypingPeers = emptyMap(),
+                groupMusicListeners = if (initialMusic?.track != null && room.hostId.isNotBlank()) setOf(room.hostId) else emptySet(),
+                messages = listOf(welcomeSystemMsg),
+                replyingTo = null,
+                peerLastSeenTs = 0L,
+                peerLastSeenMessageId = "",
+                peerSeenAtMillis = 0L,
+                blindCards = emptyList(),
+                trustCapsules = emptyList(),
+                sketchStrokes = emptyList(),
+                peerSketchOpen = false,
+                peerSketchCursor = null,
+                activeAmbientSound = initialAmbient,
+                ambientChangedByPeer = initialAmbient != AmbientSound.NONE,
+                isAmbientMutedLocally = false,
+                sharedMusic = initialSharedMusic,
+                showMusicDeckSheet = false,
+                musicSearchError = null,
+                chatSeconds = 0L,
+                isStrangerTyping = false
+            )
+        }
+        refreshAudioEngines()
+        startChatTimer()
+        startGroupLifecycleLoop()
+        viewModelScope.launch {
+            prefsStore.incrementTotalChats()
+            vaultRepository.ensureSessionSaved(room)
+        }
+    }
+
+    private fun startGroupLifecycleLoop() {
+        groupLifecycleJob?.cancel()
+        groupLifecycleJob = viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(2000L)
+                tick++
+                val state = _uiState.value
+                val room = state.activeRoom ?: break
+                if (!room.isGroup || state.destination != AppDestination.CHAT) break
+                val engine = relayEngine ?: continue
+
+                val now = System.currentTimeMillis()
+                val myId = state.myAnonId
+                val myAlias = myResolvedAlias(state)
+                val myColor = myColorIndex(state)
+                val myEntry = state.groupMembers.firstOrNull { it.anonId == myId }
+                val isHost = room.hostId == myId
+                val listeningMusic = state.sharedMusic.activeTrack != null && state.sharedMusic.hasJoinedListening
+
+                // Refresh our own heartbeat locally and broadcast every ~2-4s
+                engine.sendGroupHeartbeat(
+                    alias = myAlias,
+                    colorIndex = myColor,
+                    joinedAtMillis = myEntry?.joinedAtMillis ?: room.createdAtMillis,
+                    isHost = isHost,
+                    listeningMusic = listeningMusic
+                )
+
+                // Prune disconnected members (> 10.5s without heartbeat) & run deterministic host failover
+                pruneStaleGroupMembersAndFailover(now)
+
+                // Broadcast public directory beacon every 4s when we are the host of a public circle
+                val freshState = _uiState.value
+                val freshRoom = freshState.activeRoom
+                if (tick % 2 == 0 && freshRoom != null && freshRoom.isGroup && freshRoom.isPublic && freshRoom.hostId == myId) {
+                    engine.publishPublicGroupBeacon(
+                        room = freshRoom,
+                        hostAlias = myAlias,
+                        memberCount = freshState.groupMembers.size.coerceAtLeast(1),
+                        activeMusicTitle = freshState.sharedMusic.activeTrack?.title.orEmpty()
+                    )
+                }
+            }
+        }
+    }
+
+    private fun pruneStaleGroupMembersAndFailover(nowMs: Long = System.currentTimeMillis()) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+
+        val staleCutoff = nowMs - 10_500L
+        val removedAliases = mutableListOf<String>()
+        val surviving = state.groupMembers.mapNotNull { member ->
+            if (member.anonId == state.myAnonId) {
+                member.copy(alias = myResolvedAlias(state), lastHeartbeatMillis = nowMs)
+            } else if (member.lastHeartbeatMillis < staleCutoff) {
+                removedAliases.add(member.alias)
+                null
+            } else {
+                member
+            }
+        }
+
+        var nextHostId = room.hostId
+        var promotedHostAlias: String? = null
+        if (surviving.none { it.anonId == nextHostId } && surviving.isNotEmpty()) {
+            val elected = surviving.minWithOrNull(
+                compareBy<GroupMember> { it.joinedAtMillis }.thenBy { it.anonId }
+            )
+            if (elected != null) {
+                nextHostId = elected.anonId
+                promotedHostAlias = elected.alias
+            }
+        }
+
+        if (removedAliases.isEmpty() && nextHostId == room.hostId) return
+
+        val normalizedMembers = surviving.map { it.copy(isHost = it.anonId == nextHostId) }
+        val updatedRoom = room.copy(
+            hostId = nextHostId,
+            participantUids = normalizedMembers.map { it.anonId },
+            peakMembers = maxOf(room.peakMembers, normalizedMembers.size)
+        )
+
+        relayEngine?.updateCurrentRoomMetadata(updatedRoom)
+        relayEngine?.setHostCodeSubscription(if (nextHostId == state.myAnonId) updatedRoom.reconnectCode else null)
+
+        val survivingIds = normalizedMembers.map { it.anonId }.toSet()
+        val nextListeners = state.groupMusicListeners.intersect(survivingIds)
+        val listenerCount = (if (state.sharedMusic.hasJoinedListening) 1 else 0) +
+            nextListeners.count { it != state.myAnonId }
+
+        _uiState.update { st ->
+            st.copy(
+                activeRoom = updatedRoom,
+                groupMembers = normalizedMembers,
+                groupTypingPeers = st.groupTypingPeers.filterKeys { it in survivingIds },
+                isStrangerTyping = st.groupTypingPeers.filterKeys { it in survivingIds }.isNotEmpty(),
+                groupMusicListeners = nextListeners,
+                sharedMusic = st.sharedMusic.copy(
+                    peerListening = nextListeners.isNotEmpty(),
+                    listenerCount = listenerCount
+                )
+            )
+        }
+
+        removedAliases.forEach { alias ->
+            appendGroupSystemNote("$alias disconnected")
+        }
+        if (promotedHostAlias != null) {
+            appendGroupSystemNote("$promotedHostAlias is now the circle host")
+            if (nextHostId == state.myAnonId && updatedRoom.isPublic) {
+                relayEngine?.publishPublicGroupBeacon(
+                    room = updatedRoom,
+                    hostAlias = myResolvedAlias(),
+                    memberCount = normalizedMembers.size,
+                    activeMusicTitle = _uiState.value.sharedMusic.activeTrack?.title.orEmpty()
+                )
+            }
+        }
+    }
+
+    private fun handleIncomingGroupJoinRequest(event: RelayEvent.GroupJoinRequestReceived) {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        val room = state.activeRoom ?: return
+        if (!room.isGroup || room.hostId != state.myAnonId) return
+
+        if (event.requesterId in state.blockedUids || event.requesterId in state.groupBannedIds) {
+            engine.respondGroupJoinReject(
+                requesterId = event.requesterId,
+                reqId = event.reqId,
+                roomId = room.id,
+                groupCode = room.reconnectCode,
+                reason = "BANNED"
+            )
+            return
+        }
+
+        val alreadyIn = state.groupMembers.any { it.anonId == event.requesterId }
+        if (!alreadyIn && state.groupMembers.size >= room.maxMembers) {
+            engine.respondGroupJoinReject(
+                requesterId = event.requesterId,
+                reqId = event.reqId,
+                roomId = room.id,
+                groupCode = room.reconnectCode,
+                reason = "FULL"
+            )
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val updatedMembers = if (alreadyIn) {
+            state.groupMembers.map {
+                if (it.anonId == event.requesterId) {
+                    it.copy(alias = event.alias, colorIndex = event.colorIndex, lastHeartbeatMillis = now)
+                } else it
+            }
+        } else {
+            state.groupMembers + GroupMember(
+                anonId = event.requesterId,
+                alias = event.alias,
+                colorIndex = event.colorIndex,
+                joinedAtMillis = now,
+                lastHeartbeatMillis = now,
+                isHost = false
+            )
+        }
+        val updatedRoom = room.copy(
+            participantUids = updatedMembers.map { it.anonId },
+            peakMembers = maxOf(room.peakMembers, updatedMembers.size)
+        )
+        engine.updateCurrentRoomMetadata(updatedRoom)
+        _uiState.update {
+            it.copy(
+                activeRoom = updatedRoom,
+                groupMembers = updatedMembers
+            )
+        }
+
+        engine.respondGroupJoinAccept(
+            requesterId = event.requesterId,
+            reqId = event.reqId,
+            room = updatedRoom,
+            members = updatedMembers,
+            bannedIds = state.groupBannedIds,
+            activeAmbientSound = state.activeAmbientSound,
+            sharedTrack = state.sharedMusic.activeTrack,
+            sharedMusicPlaying = state.sharedMusic.isPlaying,
+            sharedMusicPosSec = currentLiveMusicPositionSec()
+        )
+
+        if (updatedRoom.isPublic) {
+            engine.publishPublicGroupBeacon(
+                room = updatedRoom,
+                hostAlias = myResolvedAlias(state),
+                memberCount = updatedMembers.size,
+                activeMusicTitle = state.sharedMusic.activeTrack?.title.orEmpty()
+            )
+        }
+    }
+
+    private fun handleGroupMemberJoined(member: GroupMember) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        if (member.anonId in state.groupBannedIds) return
+
+        val alreadyIn = state.groupMembers.any { it.anonId == member.anonId }
+        val now = System.currentTimeMillis()
+        val updatedMembers = if (alreadyIn) {
+            state.groupMembers.map {
+                if (it.anonId == member.anonId) {
+                    it.copy(alias = member.alias, colorIndex = member.colorIndex, lastHeartbeatMillis = now)
+                } else it
+            }
+        } else {
+            state.groupMembers + member.copy(
+                lastHeartbeatMillis = now,
+                isHost = member.anonId == room.hostId
+            )
+        }
+        val updatedRoom = room.copy(
+            participantUids = updatedMembers.map { it.anonId },
+            peakMembers = maxOf(room.peakMembers, updatedMembers.size)
+        )
+        relayEngine?.updateCurrentRoomMetadata(updatedRoom)
+        _uiState.update {
+            it.copy(
+                activeRoom = updatedRoom,
+                groupMembers = updatedMembers
+            )
+        }
+        if (!alreadyIn) {
+            appendGroupSystemNote("${member.alias} joined the circle")
+        }
+    }
+
+    private fun handleGroupHeartbeat(member: GroupMember, listeningMusic: Boolean) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup || member.anonId in state.groupBannedIds) return
+
+        val now = System.currentTimeMillis()
+        val exists = state.groupMembers.any { it.anonId == member.anonId }
+        val nextMembers = if (exists) {
+            state.groupMembers.map {
+                if (it.anonId == member.anonId) {
+                    it.copy(
+                        alias = member.alias,
+                        colorIndex = member.colorIndex,
+                        lastHeartbeatMillis = now,
+                        isHost = member.anonId == room.hostId
+                    )
+                } else it
+            }
+        } else {
+            state.groupMembers + member.copy(
+                lastHeartbeatMillis = now,
+                isHost = member.anonId == room.hostId
+            )
+        }
+
+        val nextListeners = if (listeningMusic) {
+            state.groupMusicListeners + member.anonId
+        } else {
+            state.groupMusicListeners - member.anonId
+        }
+        val count = (if (state.sharedMusic.hasJoinedListening) 1 else 0) +
+            nextListeners.count { id -> id != state.myAnonId && nextMembers.any { it.anonId == id } }
+
+        val updatedRoom = room.copy(
+            participantUids = nextMembers.map { it.anonId },
+            peakMembers = maxOf(room.peakMembers, nextMembers.size)
+        )
+        relayEngine?.updateCurrentRoomMetadata(updatedRoom)
+
+        _uiState.update { st ->
+            st.copy(
+                activeRoom = updatedRoom,
+                groupMembers = nextMembers,
+                groupMusicListeners = nextListeners,
+                sharedMusic = st.sharedMusic.copy(
+                    peerListening = nextListeners.isNotEmpty(),
+                    listenerCount = count
+                )
+            )
+        }
+    }
+
+    private fun handleGroupMemberLeft(senderId: String, alias: String) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        val wasIn = state.groupMembers.any { it.anonId == senderId }
+        val remaining = state.groupMembers.filterNot { it.anonId == senderId }
+        _uiState.update { st ->
+            val nextTyping = st.groupTypingPeers - senderId
+            val nextListeners = st.groupMusicListeners - senderId
+            val count = (if (st.sharedMusic.hasJoinedListening) 1 else 0) +
+                nextListeners.count { id -> id != st.myAnonId && remaining.any { it.anonId == id } }
+            st.copy(
+                groupMembers = remaining,
+                groupTypingPeers = nextTyping,
+                isStrangerTyping = nextTyping.isNotEmpty(),
+                groupMusicListeners = nextListeners,
+                sharedMusic = st.sharedMusic.copy(
+                    peerListening = nextListeners.isNotEmpty(),
+                    listenerCount = count
+                )
+            )
+        }
+        if (wasIn) {
+            appendGroupSystemNote("$alias left the circle")
+        }
+        pruneStaleGroupMembersAndFailover()
+    }
+
+    private fun handleGroupModKick(event: RelayEvent.GroupModKickReceived) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        if (event.senderId != room.hostId) return
+
+        if (event.targetId == state.myAnonId) {
+            relayEngine?.detachRoomWithoutLeave()
+            resetRoomRitualMemory()
+            timerJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    destination = AppDestination.GROUPS,
+                    activeRoom = null,
+                    activeRoomId = null,
+                    groupMembers = emptyList(),
+                    showGroupMembersSheet = false,
+                    snackbarMessage = "You were removed from the circle by the host"
+                )
+            }
+            return
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                groupBannedIds = st.groupBannedIds + event.targetId,
+                groupMembers = st.groupMembers.filterNot { it.anonId == event.targetId },
+                groupTypingPeers = st.groupTypingPeers - event.targetId,
+                groupMusicListeners = st.groupMusicListeners - event.targetId
+            )
+        }
+        appendGroupSystemNote("${event.targetAlias} was removed by host")
+    }
+
+    private fun handleGroupVoteKick(event: RelayEvent.GroupVoteKickReceived) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        if (!room.isGroup) return
+        if (event.targetId == room.hostId) return
+        if (state.groupMembers.none { it.anonId == event.senderId }) return
+
+        val existingVotes = state.groupVoteKicks[event.targetId].orEmpty()
+        if (event.senderId in existingVotes) return
+        val nextVotes = existingVotes + event.senderId
+        val threshold = voteKickThreshold(state.groupMembers.size)
+
+        if (nextVotes.size >= threshold) {
+            if (event.targetId == state.myAnonId) {
+                relayEngine?.detachRoomWithoutLeave()
+                resetRoomRitualMemory()
+                timerJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        destination = AppDestination.GROUPS,
+                        activeRoom = null,
+                        activeRoomId = null,
+                        groupMembers = emptyList(),
+                        showGroupMembersSheet = false,
+                        snackbarMessage = "The circle voted to remove you"
+                    )
+                }
+                return
+            }
+
+            _uiState.update { st ->
+                st.copy(
+                    groupBannedIds = st.groupBannedIds + event.targetId,
+                    groupVoteKicks = st.groupVoteKicks - event.targetId,
+                    groupMembers = st.groupMembers.filterNot { it.anonId == event.targetId },
+                    groupTypingPeers = st.groupTypingPeers - event.targetId,
+                    groupMusicListeners = st.groupMusicListeners - event.targetId
+                )
+            }
+            appendGroupSystemNote("${event.targetAlias} was removed by circle vote (${nextVotes.size}/$threshold)")
+        } else {
+            _uiState.update { st ->
+                st.copy(groupVoteKicks = st.groupVoteKicks + (event.targetId to nextVotes))
+            }
+            appendGroupSystemNote("Vote to remove ${event.targetAlias} (${nextVotes.size}/$threshold)")
+        }
+    }
+
+    fun voteKickThreshold(memberCount: Int): Int =
+        maxOf(2, ceil((memberCount - 1).coerceAtLeast(1) / 2.0).toInt())
+
+    fun hostKickGroupMember(targetId: String) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        val engine = relayEngine ?: return
+        if (!room.isGroup || room.hostId != state.myAnonId || targetId == state.myAnonId) return
+        val target = state.groupMembers.firstOrNull { it.anonId == targetId } ?: return
+        engine.sendGroupModKick(
+            senderAlias = myResolvedAlias(state),
+            targetId = targetId,
+            targetAlias = target.alias
+        )
+        _uiState.update { st ->
+            st.copy(
+                groupBannedIds = st.groupBannedIds + targetId,
+                groupMembers = st.groupMembers.filterNot { it.anonId == targetId },
+                groupTypingPeers = st.groupTypingPeers - targetId,
+                groupMusicListeners = st.groupMusicListeners - targetId,
+                snackbarMessage = "Removed ${target.alias} from circle"
+            )
+        }
+        appendGroupSystemNote("${target.alias} was removed by host")
+    }
+
+    fun voteKickGroupMember(targetId: String) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
+        val engine = relayEngine ?: return
+        if (!room.isGroup || targetId == state.myAnonId || targetId == room.hostId) return
+        val target = state.groupMembers.firstOrNull { it.anonId == targetId } ?: return
+        val existingVotes = state.groupVoteKicks[targetId].orEmpty()
+        if (state.myAnonId in existingVotes) {
+            _uiState.update { it.copy(snackbarMessage = "You already voted to remove ${target.alias}") }
+            return
+        }
+        engine.sendGroupVoteKick(
+            senderAlias = myResolvedAlias(state),
+            targetId = targetId,
+            targetAlias = target.alias
+        )
+        val nextVotes = existingVotes + state.myAnonId
+        val threshold = voteKickThreshold(state.groupMembers.size)
+        if (nextVotes.size >= threshold) {
+            _uiState.update { st ->
+                st.copy(
+                    groupBannedIds = st.groupBannedIds + targetId,
+                    groupVoteKicks = st.groupVoteKicks - targetId,
+                    groupMembers = st.groupMembers.filterNot { it.anonId == targetId },
+                    groupTypingPeers = st.groupTypingPeers - targetId,
+                    groupMusicListeners = st.groupMusicListeners - targetId,
+                    snackbarMessage = "${target.alias} removed by majority vote"
+                )
+            }
+            appendGroupSystemNote("${target.alias} was removed by circle vote (${nextVotes.size}/$threshold)")
+        } else {
+            _uiState.update { st ->
+                st.copy(
+                    groupVoteKicks = st.groupVoteKicks + (targetId to nextVotes),
+                    snackbarMessage = "Vote recorded (${nextVotes.size}/$threshold needed)"
+                )
+            }
+            appendGroupSystemNote("Vote to remove ${target.alias} (${nextVotes.size}/$threshold)")
+        }
+    }
+
+    fun toggleMuteGroupMember(targetId: String) {
+        if (targetId.isBlank() || targetId == _uiState.value.myAnonId) return
+        _uiState.update { st ->
+            val targetAlias = st.groupMembers.firstOrNull { it.anonId == targetId }?.alias ?: "Member"
+            val isMuted = targetId in st.groupMutedIds
+            val next = if (isMuted) st.groupMutedIds - targetId else st.groupMutedIds + targetId
+            st.copy(
+                groupMutedIds = next,
+                snackbarMessage = if (isMuted) "Unmuted $targetAlias" else "Muted $targetAlias on your device"
+            )
+        }
+    }
+
+    fun insertMentionIntoDraft(member: GroupMember) {
+        val cur = _uiState.value.messageDraft
+        val mentionToken = "@${member.alias} "
+        // Replace trailing @query if present, else append
+        val trailingAtRegex = Regex("""(?:^|\s)@([^\s@]{0,22})$""")
+        val match = trailingAtRegex.find(cur)
+        val updated = if (match != null) {
+            val prefixEnd = match.range.first + if (cur[match.range.first].isWhitespace()) 1 else 0
+            cur.substring(0, prefixEnd) + mentionToken
+        } else if (cur.isEmpty() || cur.endsWith(" ")) {
+            cur + mentionToken
+        } else {
+            "$cur $mentionToken"
+        }
+        _uiState.update {
+            it.copy(
+                messageDraft = updated.take(1000),
+                showGroupMembersSheet = false
+            )
+        }
+    }
+
+    private fun appendGroupSystemNote(note: String) {
+        val room = _uiState.value.activeRoom ?: return
+        val sysMsg = ChatMessage(
+            id = CodeGenerator.messageId(),
+            roomId = room.id,
+            senderId = "system",
+            isMine = false,
+            text = note,
+            kind = MessageKind.SYSTEM.name,
+            createdAtMillis = System.currentTimeMillis()
+        )
+        _uiState.update { st ->
+            st.copy(messages = (st.messages + sysMsg).takeLast(400))
+        }
+    }
+
     fun onDraftChanged(text: String) {
         val clipped = text.take(1000)
         _uiState.update {
@@ -1747,23 +2862,25 @@ class StrangersViewModel(
                 piiWarning = PiiDetector.warningFor(clipped)
             )
         }
+        val state = _uiState.value
         val engine = relayEngine ?: return
-        if (_uiState.value.activeRoom == null) return
+        val room = state.activeRoom ?: return
+        val alias = if (room.isGroup) myResolvedAlias(state) else ""
         val shouldType = clipped.isNotBlank()
         if (shouldType && !lastTypingSent) {
             lastTypingSent = true
-            engine.sendTyping(true)
+            engine.sendTyping(true, senderAlias = alias)
         }
         typingResetJob?.cancel()
         if (shouldType) {
             typingResetJob = viewModelScope.launch {
                 delay(2800L)
                 lastTypingSent = false
-                engine.sendTyping(false)
+                engine.sendTyping(false, senderAlias = alias)
             }
         } else if (lastTypingSent) {
             lastTypingSent = false
-            engine.sendTyping(false)
+            engine.sendTyping(false, senderAlias = alias)
         }
     }
 
@@ -1774,18 +2891,36 @@ class StrangersViewModel(
         val text = (overrideText ?: state.messageDraft).trim()
         if (text.isEmpty() || room.status != "ACTIVE") return
 
+        val myAlias = if (room.isGroup) myResolvedAlias(state) else ""
+        val myColor = if (room.isGroup) myColorIndex(state) else 0
+
         val attachedReply = if (overrideText == null) {
             state.replyingTo?.let { target ->
                 val snippet = RitualPayloadCodec.humanPreviewFor(target.kind, target.text).trim().take(180)
                 if (snippet.isNotBlank()) {
+                    val targetAlias = when {
+                        !room.isGroup -> ""
+                        target.isMine || target.senderId == state.myAnonId -> myAlias
+                        target.senderAlias.isNotBlank() -> target.senderAlias
+                        else -> state.groupMembers.firstOrNull { it.anonId == target.senderId }?.alias
+                            ?: MemberAliasPalette.autoAliasForAnonId(target.senderId)
+                    }
                     ReplyQuote(
                         id = target.id,
                         text = snippet,
-                        senderId = target.senderId
+                        senderId = target.senderId,
+                        senderAlias = targetAlias
                     )
                 } else null
             }
         } else null
+
+        val mentionedIds = if (room.isGroup && overrideText == null) {
+            state.groupMembers
+                .filter { m -> m.anonId != state.myAnonId && text.contains("@${m.alias}", ignoreCase = true) }
+                .map { it.anonId }
+                .distinct()
+        } else emptyList()
 
         if (overrideText == null) {
             _uiState.update { it.copy(messageDraft = "", piiWarning = null, replyingTo = null) }
@@ -1801,7 +2936,10 @@ class StrangersViewModel(
             text = text,
             kind = kind.name,
             createdAtMillis = System.currentTimeMillis(),
-            replyTo = attachedReply
+            replyTo = attachedReply,
+            senderAlias = myAlias,
+            senderColorIndex = myColor,
+            mentions = mentionedIds
         )
 
         val sent = engine.sendEncryptedChatMessage(msg)
@@ -1893,16 +3031,23 @@ class StrangersViewModel(
     }
 
     fun leaveOrNext(findNextImmediately: Boolean) {
-        val room = _uiState.value.activeRoom
+        val state = _uiState.value
+        val room = state.activeRoom
         resetRoomRitualMemory()
         if (room == null) {
             if (findNextImmediately) startSearch() else navigateHome()
             return
         }
-        relayEngine?.leaveRoom()
+        if (room.isGroup && room.isPublic && room.hostId == state.myAnonId && state.groupMembers.size <= 1) {
+            relayEngine?.publishPublicGroupClose(room.id)
+            _uiState.update { st ->
+                st.copy(publicGroups = st.publicGroups.filterNot { it.roomId == room.id })
+            }
+        }
+        relayEngine?.leaveRoom(myAlias = if (room.isGroup) myResolvedAlias(state) else "")
         if (findNextImmediately) {
-            val duration = _uiState.value.chatSeconds
-            val msgs = _uiState.value.messages
+            val duration = state.chatSeconds
+            val msgs = state.messages.filter { MessageKind.fromRaw(it.kind) != MessageKind.SYSTEM }
             val lastMsg = msgs.lastOrNull()
             viewModelScope.launch {
                 saveLocalReturnCode(room)
@@ -1911,37 +3056,59 @@ class StrangersViewModel(
                     durationSeconds = duration,
                     messageCount = msgs.size,
                     lastMessageText = lastMsg?.text.orEmpty(),
-                    lastMessageKind = lastMsg?.kind ?: MessageKind.TEXT.name
+                    lastMessageKind = lastMsg?.kind ?: MessageKind.TEXT.name,
+                    isGroup = room.isGroup,
+                    groupTitle = room.title,
+                    peakMembers = maxOf(room.peakMembers, state.groupMembers.size)
                 )
             }
-            startSearch()
+            if (room.isGroup) {
+                openGroupsTab()
+                quickJoinGroup()
+            } else {
+                startSearch()
+            }
         } else {
             transitionToEnded(room, endedByMe = true)
         }
     }
 
     private fun transitionToEnded(room: ChatRoom, endedByMe: Boolean) {
+        val state = _uiState.value
+        val peak = maxOf(room.peakMembers, state.groupMembers.size)
         resetRoomRitualMemory()
         timerJob?.cancel()
         typingResetJob?.cancel()
         lastTypingSent = false
-        val state = _uiState.value
+        val userMessages = state.messages.filter { MessageKind.fromRaw(it.kind) != MessageKind.SYSTEM }
         val peerUid = room.participantUids.firstOrNull { it != state.myAnonId }
         val summary = EndedSummary(
             roomId = room.id,
             returnCode = room.reconnectCode,
             topic = ChatTopic.fromRaw(room.topic).label,
             durationSeconds = state.chatSeconds,
-            messageCount = state.messages.size,
+            messageCount = userMessages.size,
             endedByMe = endedByMe,
-            peerUid = peerUid
+            peerUid = peerUid,
+            isGroup = room.isGroup,
+            groupTitle = room.title,
+            peakMembers = peak
         )
-        val lastMsg = state.messages.lastOrNull()
+        val lastMsg = userMessages.lastOrNull()
         _uiState.update {
             it.copy(
                 destination = AppDestination.CHAT_ENDED,
                 activeRoom = null,
                 activeRoomId = null,
+                groupMembers = emptyList(),
+                groupBannedIds = emptySet(),
+                groupMutedIds = emptySet(),
+                groupVoteKicks = emptyMap(),
+                groupSeenByPeer = emptyMap(),
+                groupTypingPeers = emptyMap(),
+                groupMusicListeners = emptySet(),
+                showGroupMembersSheet = false,
+                reportTargetOverride = null,
                 replyingTo = null,
                 peerLastSeenTs = 0L,
                 peerLastSeenMessageId = "",
@@ -1978,7 +3145,10 @@ class StrangersViewModel(
                 durationSeconds = summary.durationSeconds,
                 messageCount = summary.messageCount,
                 lastMessageText = lastMsg?.text.orEmpty(),
-                lastMessageKind = lastMsg?.kind ?: MessageKind.TEXT.name
+                lastMessageKind = lastMsg?.kind ?: MessageKind.TEXT.name,
+                isGroup = room.isGroup,
+                groupTitle = room.title,
+                peakMembers = peak
             )
         }
     }
@@ -1986,9 +3156,14 @@ class StrangersViewModel(
     private suspend fun saveLocalReturnCode(room: ChatRoom) {
         if (room.reconnectCode.length == 6) {
             val formattedTime = SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date())
+            val topicLabel = if (room.isGroup) {
+                "Circle · ${room.title.ifBlank { ChatTopic.fromRaw(room.topic).label }}"
+            } else {
+                ChatTopic.fromRaw(room.topic).label
+            }
             prefsStore.addRecentCode(
                 code = room.reconnectCode,
-                topic = ChatTopic.fromRaw(room.topic).label,
+                topic = topicLabel,
                 timestampLabel = formattedTime
             )
         }
@@ -1996,22 +3171,40 @@ class StrangersViewModel(
 
     // --- Safety Report & Block ---
     fun openReportDialog() {
-        _uiState.update { it.copy(showReportDialog = true) }
+        _uiState.update { it.copy(showReportDialog = true, reportTargetOverride = null) }
+    }
+
+    fun openReportForGroupMember(member: GroupMember) {
+        _uiState.update {
+            it.copy(
+                showGroupMembersSheet = false,
+                showReportDialog = true,
+                reportTargetOverride = member
+            )
+        }
     }
 
     fun closeReportDialog() {
-        _uiState.update { it.copy(showReportDialog = false) }
+        _uiState.update { it.copy(showReportDialog = false, reportTargetOverride = null) }
     }
 
     fun submitReport(reason: ReportReason, details: String, alsoBlockAndLeave: Boolean) {
         val state = _uiState.value
-        val peerUid = state.activeRoom?.participantUids?.firstOrNull { it != state.myAnonId }
+        val overrideMember = state.reportTargetOverride
+        val peerUid = overrideMember?.anonId
+            ?: state.activeRoom?.participantUids?.firstOrNull { it != state.myAnonId }
             ?: state.endedSummary?.peerUid
+        val isGroupRoom = state.activeRoom?.isGroup == true
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { st ->
+            st.copy(
                 showReportDialog = false,
-                snackbarMessage = "Safety report logged (${reason.label}). Peer blocked on this device."
+                reportTargetOverride = null,
+                groupMutedIds = if (isGroupRoom && !peerUid.isNullOrBlank()) st.groupMutedIds + peerUid else st.groupMutedIds,
+                snackbarMessage = if (overrideMember != null)
+                    "Safety report logged (${reason.label}). ${overrideMember.alias} blocked on this device."
+                else
+                    "Safety report logged (${reason.label}). Peer blocked on this device."
             )
         }
         viewModelScope.launch {
@@ -2019,7 +3212,13 @@ class StrangersViewModel(
                 prefsStore.addBlockedPeer(peerUid)
             }
             if (alsoBlockAndLeave && _uiState.value.destination == AppDestination.CHAT) {
-                leaveOrNext(findNextImmediately = true)
+                if (isGroupRoom) {
+                    if (overrideMember == null) {
+                        leaveOrNext(findNextImmediately = false)
+                    }
+                } else {
+                    leaveOrNext(findNextImmediately = true)
+                }
             }
         }
     }
@@ -2051,6 +3250,8 @@ class StrangersViewModel(
         chatSoundEngine.release()
         streamAudioPlayer.release()
         musicSearchJob?.cancel()
+        directoryPruneJob?.cancel()
+        groupLifecycleJob?.cancel()
         timerJob?.cancel()
         typingResetJob?.cancel()
         vaultMessagesJob?.cancel()

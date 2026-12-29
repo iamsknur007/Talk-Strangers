@@ -161,8 +161,9 @@ fun SharedNowPlayingBar(
                     TrackArtworkThumb(track = track)
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        val invitePrefix = if (musicState.listenerCount > 0) "CIRCLE PUT ON" else "STRANGER PUT ON"
                         Text(
-                            text = "STRANGER PUT ON ${track.sourceType.badge}",
+                            text = "$invitePrefix ${track.sourceType.badge}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -287,7 +288,11 @@ fun SharedNowPlayingBar(
                                     )
                             )
                             Spacer(Modifier.width(5.dp))
-                            val listenerText = if (musicState.peerListening) "2 listening" else "1 listening"
+                            val listenerText = when {
+                                musicState.listenerCount > 0 -> "${musicState.listenerCount} listening"
+                                musicState.peerListening -> "2 listening"
+                                else -> "1 listening"
+                            }
                             val timeLabel = if (track.sourceType == MusicSourceType.RADIO) {
                                 "LIVE"
                             } else {

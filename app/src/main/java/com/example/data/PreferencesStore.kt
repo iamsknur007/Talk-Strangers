@@ -16,6 +16,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class LocalPrefs(
     val anonId: String = "",
+    val nickname: String = "",
     val darkMode: Boolean = true,
     val soundEnabled: Boolean = true,
     val region: Region = Region.BANGLADESH,
@@ -32,6 +33,7 @@ class PreferencesStore(context: Context) {
 
     private object Keys {
         val ANON_ID = stringPreferencesKey("anon_id")
+        val NICKNAME = stringPreferencesKey("group_nickname")
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val REGION = stringPreferencesKey("region")
@@ -46,6 +48,7 @@ class PreferencesStore(context: Context) {
     val prefsFlow: Flow<LocalPrefs> = store.data.map { prefs ->
         LocalPrefs(
             anonId = prefs[Keys.ANON_ID].orEmpty(),
+            nickname = MemberAliasPalette.sanitizeNickname(prefs[Keys.NICKNAME]),
             darkMode = prefs[Keys.DARK_MODE] ?: true,
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             region = Region.fromRaw(prefs[Keys.REGION]),
@@ -75,6 +78,14 @@ class PreferencesStore(context: Context) {
         val fresh = CodeGenerator.anonId()
         store.edit { it[Keys.ANON_ID] = fresh }
         return fresh
+    }
+
+    suspend fun setNickname(raw: String) {
+        val clean = MemberAliasPalette.sanitizeNickname(raw)
+        store.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(Keys.NICKNAME)
+            else prefs[Keys.NICKNAME] = clean
+        }
     }
 
     suspend fun setDarkMode(dark: Boolean) {

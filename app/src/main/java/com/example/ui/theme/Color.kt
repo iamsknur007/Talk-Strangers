@@ -46,3 +46,32 @@ val CrimsonContainerLight = Color(0xFFFCE6E6)
 val PaperTextPrimary = Color(0xFF181715)
 val PaperTextSecondary = Color(0xFF655F56)
 val PaperTextMuted = Color(0xFF8F887E)
+
+// 8-Hue Editorial Member Speaker Palette (Coral, Sage, Amber, Teal, Rose, Indigo, Olive, Mauve)
+private val MemberHuesDark = listOf(
+    Color(0xFFE26D4B), // 0 Coral
+    Color(0xFF4CA980), // 1 Sage
+    Color(0xFFD9A441), // 2 Amber
+    Color(0xFF4FA3A5), // 3 Teal
+    Color(0xFFD96B8A), // 4 Rose
+    Color(0xFF7E8CE0), // 5 Indigo
+    Color(0xFF9BB059), // 6 Olive
+    Color(0xFFB57EDC), // 7 Mauve
+)
+
+private val MemberHuesLight = listOf(
+    Color(0xFFC8502D), // 0 Coral
+    Color(0xFF237A56), // 1 Sage
+    Color(0xFFA67314), // 2 Amber
+    Color(0xFF1F7478), // 3 Teal
+    Color(0xFFB23E61), // 4 Rose
+    Color(0xFF4956B8), // 5 Indigo
+    Color(0xFF627723), // 6 Olive
+    Color(0xFF8347AD), // 7 Mauve
+)
+
+fun memberHueColor(colorIndex: Int, darkTheme: Boolean): Color {
+    val palette = if (darkTheme) MemberHuesDark else MemberHuesLight
+    val idx = ((colorIndex % palette.size) + palette.size) % palette.size
+    return palette[idx]
+}

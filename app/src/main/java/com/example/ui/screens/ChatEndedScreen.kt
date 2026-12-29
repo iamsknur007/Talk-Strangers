@@ -48,12 +48,14 @@ fun ChatEndedScreen(
     onFindNext: () -> Unit,
     onOpenSavedChat: (String) -> Unit,
     onReconnectWithCode: (String) -> Unit,
+    onRejoinGroupWithCode: (String) -> Unit = {},
     onBackHome: () -> Unit,
     onReport: () -> Unit,
     onCopiedFeedback: () -> Unit,
 ) {
     BackHandler(onBack = onBackHome)
     val clipboard = LocalClipboardManager.current
+    val isGroup = summary?.isGroup == true
 
     Box(
         modifier = Modifier
@@ -70,7 +72,11 @@ fun ChatEndedScreen(
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                text = if (summary?.endedByMe == true) "You ended the chat." else "Stranger disconnected.",
+                text = when {
+                    isGroup -> "You left the circle."
+                    summary?.endedByMe == true -> "You ended the chat."
+                    else -> "Stranger disconnected."
+                },
                 style = MaterialTheme.typography.displayMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -78,7 +84,10 @@ fun ChatEndedScreen(
             Spacer(Modifier.height(6.dp))
 
             Text(
-                text = "A copy of this conversation is saved privately on your phone.",
+                text = if (isGroup)
+                    "A local encrypted transcript of this circle is saved privately on your phone."
+                else
+                    "A copy of this conversation is saved privately on your phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -103,7 +112,7 @@ fun ChatEndedScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = "RETURN CODE",
+                                    text = if (isGroup) "CIRCLE CODE" else "RETURN CODE",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -145,12 +154,15 @@ fun ChatEndedScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${formatDuration(summary.durationSeconds)}  ·  ${summary.messageCount} messages",
+                                text = if (isGroup)
+                                    "${formatDuration(summary.durationSeconds)}  ·  ${summary.messageCount} msgs  ·  Peak ${summary.peakMembers}"
+                                else
+                                    "${formatDuration(summary.durationSeconds)}  ·  ${summary.messageCount} messages",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = summary.topic,
+                                text = if (isGroup) summary.groupTitle.ifBlank { summary.topic } else summary.topic,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -173,7 +185,10 @@ fun ChatEndedScreen(
                     .height(54.dp)
                     .testTag("ended_next_stranger_button")
             ) {
-                Text("Talk to someone else", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (isGroup) "Quick-join another circle" else "Talk to someone else",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -199,7 +214,13 @@ fun ChatEndedScreen(
 
             if (summary != null && summary.returnCode.length == 6) {
                 OutlinedButton(
-                    onClick = { onReconnectWithCode(summary.returnCode) },
+                    onClick = {
+                        if (isGroup) {
+                            onRejoinGroupWithCode(summary.returnCode)
+                        } else {
+                            onReconnectWithCode(summary.returnCode)
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
@@ -208,7 +229,10 @@ fun ChatEndedScreen(
                         .testTag("ended_reconnect_button")
                 ) {
                     Text(
-                        text = "Reconnect with #${summary.returnCode}",
+                        text = if (isGroup)
+                            "Rejoin circle #${summary.returnCode}"
+                        else
+                            "Reconnect with #${summary.returnCode}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -224,13 +248,21 @@ fun ChatEndedScreen(
                     onClick = onBackHome,
                     modifier = Modifier.testTag("ended_home_button")
                 ) {
-                    Text("Back to lobby", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = if (isGroup) "Back to circles" else "Back to lobby",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                TextButton(
-                    onClick = onReport,
-                    modifier = Modifier.testTag("ended_report_button")
-                ) {
-                    Text("Report stranger", color = MaterialTheme.colorScheme.error)
+                if (!isGroup || summary?.peerUid != null) {
+                    TextButton(
+                        onClick = onReport,
+                        modifier = Modifier.testTag("ended_report_button")
+                    ) {
+                        Text(
+                            text = if (isGroup) "Report" else "Report stranger",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }

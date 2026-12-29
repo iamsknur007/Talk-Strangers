@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,8 +37,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -84,6 +87,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -99,6 +104,8 @@ import com.example.data.AmbientSound
 import com.example.data.BlindCardSession
 import com.example.data.ChatMessage
 import com.example.data.ChatTopic
+import com.example.data.GroupMember
+import com.example.data.MemberAliasPalette
 import com.example.data.MessageKind
 import com.example.data.MiniGame
 import com.example.data.RitualPayloadCodec
@@ -106,6 +113,7 @@ import com.example.data.SharedTrack
 import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
 import com.example.data.WallpaperId
+import com.example.ui.theme.memberHueColor
 import com.example.viewmodel.StrangersUiState
 import com.example.viewmodel.formatDuration
 
@@ -159,6 +167,8 @@ fun ChatScreen(
     onNextGamePrompt: () -> Unit,
     onCloseGame: () -> Unit,
     onOpenReport: () -> Unit,
+    onOpenGroupMembers: () -> Unit = {},
+    onSelectMention: (GroupMember) -> Unit = {},
     onLeaveChat: () -> Unit,
     onNextStranger: () -> Unit,
 ) {
@@ -168,6 +178,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val room = state.activeRoom
+    val isGroupChat = room?.isGroup == true
     val activeGame = MiniGame.fromRaw(room?.activeGame)
     var showReactionBar by remember { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
@@ -191,13 +202,14 @@ fun ChatScreen(
         }.sortedBy { it.createdAtMillis }
     }
 
-    val (lastMineId, lastSeenMineId) = remember(
+    val (lastMineId, lastMineCreatedAt, lastSeenMineId) = remember(
         state.messages,
         currentUserId,
         state.peerLastSeenTs,
         state.peerLastSeenMessageId
     ) {
         var latestMine = ""
+        var latestMineTs = 0L
         var latestSeenMine = ""
         state.messages.forEach { msg ->
             val kind = MessageKind.fromRaw(msg.kind)
@@ -208,6 +220,7 @@ fun ChatScreen(
             val mine = msg.isMine || msg.senderId == currentUserId
             if (mine && isStandardChat) {
                 latestMine = msg.id
+                latestMineTs = msg.createdAtMillis
                 val seen = (state.peerLastSeenMessageId.isNotBlank() && msg.id == state.peerLastSeenMessageId) ||
                     (state.peerLastSeenTs > 0L && msg.createdAtMillis <= state.peerLastSeenTs)
                 if (seen) {
@@ -215,7 +228,45 @@ fun ChatScreen(
                 }
             }
         }
-        latestMine to latestSeenMine
+        Triple(latestMine, latestMineTs, latestSeenMine)
+    }
+
+    val groupSeenAliases = remember(isGroupChat, state.groupSeenByPeer, lastMineCreatedAt, currentUserId) {
+        if (!isGroupChat || lastMineCreatedAt <= 0L) {
+            emptyList()
+        } else {
+            state.groupSeenByPeer.values
+                .filter { it.peerId != currentUserId && it.seenUpToTs >= lastMineCreatedAt }
+                .sortedByDescending { it.seenAtMillis }
+                .map { it.alias }
+        }
+    }
+
+    val knownCircleAliases = remember(isGroupChat, state.groupMembers, state.myAnonId, state.nickname) {
+        if (!isGroupChat) {
+            emptyList()
+        } else {
+            (state.groupMembers.map { it.alias } + MemberAliasPalette.resolveAlias(state.myAnonId, state.nickname))
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
+    }
+
+    val mentionCandidates = remember(isGroupChat, state.messageDraft, state.groupMembers, currentUserId) {
+        if (!isGroupChat) {
+            emptyList()
+        } else {
+            val match = Regex("""(?:^|\s)@([^\s@]{0,22})$""").find(state.messageDraft)
+            if (match == null) {
+                emptyList()
+            } else {
+                val query = match.groupValues[1].trim()
+                state.groupMembers.filter { m ->
+                    m.anonId != currentUserId &&
+                        (query.isEmpty() || m.alias.contains(query, ignoreCase = true))
+                }
+            }
+        }
     }
 
     LaunchedEffect(timelineEntries.size, state.isStrangerTyping) {
@@ -273,16 +324,27 @@ fun ChatScreen(
                                 )
                                 Spacer(Modifier.width(7.dp))
                                 Text(
-                                    text = "Stranger",
+                                    text = if (isGroupChat)
+                                        room?.title?.ifBlank { "Stranger Circle" } ?: "Stranger Circle"
+                                    else
+                                        "Stranger",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (room != null && room.reconnectCode.length == 6) {
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "#${room.reconnectCode}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (isGroupChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clickable {
+                                                clipboard.setText(AnnotatedString(room.reconnectCode))
+                                                onCopiedFeedback()
+                                            }
                                     )
                                 }
                             }
@@ -290,14 +352,53 @@ fun ChatScreen(
                                 if (state.isAmbientMutedLocally) " · ${state.activeAmbientSound.shortLabel} (muted)"
                                 else " · ${state.activeAmbientSound.shortLabel}"
                             } else ""
+                            val typingLabel = if (isGroupChat && state.groupTypingPeers.isNotEmpty()) {
+                                val names = state.groupTypingPeers.values.toList()
+                                if (names.size == 1) "${names[0]} is typing…"
+                                else "${names.size} people typing…"
+                            } else if (state.isStrangerTyping) {
+                                "typing…"
+                            } else null
+
                             Text(
-                                text = if (state.isStrangerTyping)
-                                    "typing…"
-                                else
-                                    "${formatDuration(state.chatSeconds)} · ${ChatTopic.fromRaw(room?.topic).label}$ambientTag",
+                                text = typingLabel
+                                    ?: "${formatDuration(state.chatSeconds)} · ${ChatTopic.fromRaw(room?.topic).label}$ambientTag",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (state.isStrangerTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (typingLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        if (isGroupChat) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onOpenGroupMembers)
+                                    .testTag("chat_group_members_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Groups,
+                                        contentDescription = "Circle members and invite code",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "${state.groupMembers.size.coerceAtLeast(1)}/${room?.maxMembers ?: 8}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                         }
 
                         if (state.activeAmbientSound != AmbientSound.NONE) {
@@ -344,16 +445,18 @@ fun ChatScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = onOpenReport,
-                            modifier = Modifier.testTag("chat_report_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Flag,
-                                contentDescription = "Report stranger",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        if (!isGroupChat) {
+                            IconButton(
+                                onClick = onOpenReport,
+                                modifier = Modifier.testTag("chat_report_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Flag,
+                                    contentDescription = "Report stranger",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         TextButton(
@@ -452,7 +555,10 @@ fun ChatScreen(
             ) {
                 item(key = "connected_note") {
                     Text(
-                        text = "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.",
+                        text = if (isGroupChat)
+                            "Anonymous circle · Type @ to mention someone, tap + for shared music, napkin sketch, atmosphere, or group games."
+                        else
+                            "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -462,24 +568,42 @@ fun ChatScreen(
                     )
                 }
 
-                items(
+                itemsIndexed(
                     items = timelineEntries,
-                    key = { it.key }
-                ) { entry ->
+                    key = { _, it -> it.key }
+                ) { index, entry ->
                     when (entry) {
                         is ChatTimelineEntry.MessageEntry -> {
                             val msg = entry.message
                             val isMine = msg.isMine || msg.senderId == currentUserId
+                            val prevMsg = (timelineEntries.getOrNull(index - 1) as? ChatTimelineEntry.MessageEntry)?.message
+                            val showSenderHeader = isGroupChat &&
+                                !isMine &&
+                                MessageKind.fromRaw(msg.kind) != MessageKind.SYSTEM &&
+                                (prevMsg == null ||
+                                    MessageKind.fromRaw(prevMsg.kind) == MessageKind.SYSTEM ||
+                                    prevMsg.senderId != msg.senderId)
+
                             val receiptStatus = remember(
                                 msg.id,
                                 isMine,
+                                isGroupChat,
                                 lastMineId,
                                 lastSeenMineId,
+                                groupSeenAliases,
                                 state.peerSeenAtMillis,
                                 state.chatSeconds
                             ) {
                                 when {
                                     !isMine -> null
+                                    isGroupChat -> {
+                                        if (lastMineId.isNotBlank() && msg.id == lastMineId) {
+                                            InstagramReceiptStatus(
+                                                isSeen = groupSeenAliases.isNotEmpty(),
+                                                label = MemberAliasPalette.formatGroupSeenLabel(groupSeenAliases)
+                                            )
+                                        } else null
+                                    }
                                     lastSeenMineId.isNotBlank() && msg.id == lastSeenMineId ->
                                         InstagramReceiptStatus(
                                             isSeen = true,
@@ -498,9 +622,29 @@ fun ChatScreen(
                                 isMine = isMine,
                                 isDarkTheme = state.darkMode,
                                 currentUserId = currentUserId,
+                                isGroupChat = isGroupChat,
+                                showSenderHeader = showSenderHeader,
+                                isSenderHost = isGroupChat && room?.hostId == msg.senderId,
+                                knownAliases = knownCircleAliases,
                                 isHighlighted = highlightedMessageId == msg.id,
                                 receiptStatus = receiptStatus,
-                                onReplyClick = { onReplyToMessage(msg) },
+                                onReplyClick = if (MessageKind.fromRaw(msg.kind) != MessageKind.SYSTEM) {
+                                    { onReplyToMessage(msg) }
+                                } else null,
+                                onMentionAuthor = if (isGroupChat && !isMine && msg.senderId.isNotBlank()) {
+                                    {
+                                        val member = state.groupMembers.firstOrNull { it.anonId == msg.senderId }
+                                            ?: GroupMember(
+                                                anonId = msg.senderId,
+                                                alias = msg.senderAlias.ifBlank {
+                                                    MemberAliasPalette.autoAliasForAnonId(msg.senderId)
+                                                },
+                                                colorIndex = msg.senderColorIndex,
+                                                joinedAtMillis = msg.createdAtMillis
+                                            )
+                                        onSelectMention(member)
+                                    }
+                                } else null,
                                 onQuotedMessageClick = { targetId ->
                                     val targetIdx = timelineEntries.indexOfFirst {
                                         it is ChatTimelineEntry.MessageEntry && it.message.id == targetId
@@ -623,8 +767,15 @@ fun ChatScreen(
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val replyTargetName = when {
+                                        targetIsMine -> "yourself"
+                                        isGroupChat -> target.senderAlias.ifBlank {
+                                            MemberAliasPalette.autoAliasForAnonId(target.senderId)
+                                        }
+                                        else -> "Stranger"
+                                    }
                                     Text(
-                                        text = if (targetIsMine) "Replying to yourself" else "Replying to Stranger",
+                                        text = "Replying to $replyTargetName",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -646,6 +797,62 @@ fun ChatScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- @Mention Autocomplete Strip (Group Circles) ---
+            AnimatedVisibility(
+                visible = isGroupChat && mentionCandidates.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            mentionCandidates.forEach { member ->
+                                val hue = memberHueColor(member.colorIndex, state.darkMode)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onSelectMention(member) }
+                                        .testTag("mention_chip_${member.anonId}")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(hue)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = "@${member.alias}",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                            color = hue
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -775,14 +982,36 @@ fun ChatBubble(
     onCopyNote: (String) -> Unit,
     onPlaySharedTrack: ((SharedTrack) -> Unit)? = null,
     currentUserId: String = "",
+    isGroupChat: Boolean = false,
+    showSenderHeader: Boolean = false,
+    isSenderHost: Boolean = false,
+    knownAliases: List<String> = emptyList(),
     isHighlighted: Boolean = false,
     receiptStatus: InstagramReceiptStatus? = null,
     onReplyClick: (() -> Unit)? = null,
+    onMentionAuthor: (() -> Unit)? = null,
     onQuotedMessageClick: ((String) -> Unit)? = null,
 ) {
     val kind = MessageKind.fromRaw(message.kind)
 
     when (kind) {
+        MessageKind.SYSTEM -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp, horizontal = 12.dp)
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            return
+        }
+
         MessageKind.BLIND_CARD -> {
             val payload = remember(message.text) { RitualPayloadCodec.decodeBlindCard(message.text) }
             if (payload != null) {
@@ -853,6 +1082,12 @@ fun ChatBubble(
 
     val horizontalAlign = if (isMine) Alignment.End else Alignment.Start
     val rowArrangement = if (isMine) Arrangement.End else Arrangement.Start
+    val speakerAlias = remember(isGroupChat, message.senderAlias, message.senderId) {
+        if (!isGroupChat) ""
+        else message.senderAlias.ifBlank { MemberAliasPalette.autoAliasForAnonId(message.senderId) }
+    }
+    val speakerHue = memberHueColor(message.senderColorIndex, isDarkTheme)
+    val mentionsMe = isGroupChat && !isMine && currentUserId.isNotBlank() && currentUserId in message.mentions
 
     Column(
         modifier = Modifier
@@ -869,15 +1104,69 @@ fun ChatBubble(
             ),
         horizontalAlignment = horizontalAlign
     ) {
+        // --- Speaker Alias Header (Group Circles) ---
+        if (isGroupChat && showSenderHeader && !isMine && speakerAlias.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .then(
+                        if (onMentionAuthor != null) {
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onMentionAuthor() }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(speakerHue)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = speakerAlias,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = speakerHue
+                )
+                if (isSenderHost) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "HOST",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // --- Quoted Reply Context Above Message Bubble ---
         val quote = message.replyTo
         if (quote != null && quote.text.isNotBlank()) {
-            val caption = remember(isMine, quote.senderId, currentUserId) {
+            val caption = remember(
+                isMine,
+                isGroupChat,
+                quote.senderId,
+                quote.senderAlias,
+                speakerAlias,
+                currentUserId
+            ) {
+                val quotedName = when {
+                    quote.senderAlias.isNotBlank() -> quote.senderAlias
+                    isGroupChat && quote.senderId.isNotBlank() -> MemberAliasPalette.autoAliasForAnonId(quote.senderId)
+                    else -> "Stranger"
+                }
+                val authorName = if (isGroupChat && speakerAlias.isNotBlank()) speakerAlias else "Stranger"
                 when {
-                    currentUserId.isBlank() -> "Replied"
+                    currentUserId.isBlank() -> if (quote.senderAlias.isNotBlank()) "Replied to ${quote.senderAlias}" else "Replied"
                     isMine && quote.senderId == currentUserId -> "You replied to yourself"
-                    isMine -> "You replied to Stranger"
-                    quote.senderId == currentUserId -> "Stranger replied to you"
+                    isMine -> "You replied to $quotedName"
+                    quote.senderId == currentUserId -> "$authorName replied to you"
+                    isGroupChat -> "$authorName replied to $quotedName"
                     else -> "Stranger replied"
                 }
             }
@@ -1034,9 +1323,29 @@ fun ChatBubble(
                         bottomStart = if (isMine) 14.dp else 3.dp,
                         bottomEnd = if (isMine) 3.dp else 14.dp
                     )
+                    val mentionAccent = if (isMine) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                    val styledText = remember(message.text, isGroupChat, knownAliases, mentionAccent) {
+                        if (!isGroupChat || !message.text.contains('@')) {
+                            AnnotatedString(message.text)
+                        } else {
+                            formatMessageWithMentions(
+                                text = message.text,
+                                knownAliases = knownAliases,
+                                accentColor = mentionAccent
+                            )
+                        }
+                    }
                     Surface(
                         color = if (isMine) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
-                        border = if (isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = when {
+                            isMine -> null
+                            mentionsMe -> BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary)
+                            else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        },
                         shape = bubbleShape,
                         modifier = Modifier
                             .widthIn(max = 276.dp)
@@ -1056,7 +1365,7 @@ fun ChatBubble(
                             )
                     ) {
                         Text(
-                            text = message.text,
+                            text = styledText,
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                             color = if (isMine) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -1190,6 +1499,58 @@ private fun ChatWallpaperBackground(wallpaper: WallpaperId) {
         }
         WallpaperId.OBSIDIAN, WallpaperId.MINIMAL -> {
             Box(modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+private fun formatMessageWithMentions(
+    text: String,
+    knownAliases: List<String>,
+    accentColor: Color,
+): AnnotatedString {
+    return buildAnnotatedString {
+        append(text)
+        val sortedAliases = knownAliases
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sortedByDescending { it.length }
+
+        val matchedRanges = mutableListOf<IntRange>()
+        for (alias in sortedAliases) {
+            val token = "@$alias"
+            var startIdx = text.indexOf(token, ignoreCase = true)
+            while (startIdx >= 0) {
+                val endIdx = startIdx + token.length
+                val range = startIdx until endIdx
+                if (matchedRanges.none { it.first < endIdx && range.first < it.last + 1 }) {
+                    matchedRanges.add(range)
+                    addStyle(
+                        SpanStyle(
+                            color = accentColor,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        start = startIdx,
+                        end = endIdx
+                    )
+                }
+                startIdx = text.indexOf(token, startIndex = endIdx, ignoreCase = true)
+            }
+        }
+
+        // Fallback single-word or Color+Animal @mention token highlighting
+        val fallbackRegex = Regex("""@[A-Za-z0-9_]{2,22}""")
+        fallbackRegex.findAll(text).forEach { m ->
+            val range = m.range
+            if (matchedRanges.none { it.first <= range.last && range.first <= it.last }) {
+                addStyle(
+                    SpanStyle(
+                        color = accentColor,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    start = range.first,
+                    end = range.last + 1
+                )
+            }
         }
     }
 }
