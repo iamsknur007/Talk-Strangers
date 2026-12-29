@@ -13,8 +13,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,11 +44,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mood
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.HorizontalDivider
@@ -56,11 +64,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -76,8 +88,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.example.data.AmbientSound
 import com.example.data.BlindCardSession
 import com.example.data.ChatMessage
@@ -120,6 +137,9 @@ fun ChatScreen(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onSendReaction: (String) -> Unit,
+    onReplyToMessage: (ChatMessage) -> Unit = {},
+    onCancelReply: () -> Unit = {},
+    onToggleSound: () -> Unit = {},
     onOpenIcebreakers: () -> Unit,
     onAnswerBlindCard: (String) -> Unit,
     onUnlockCapsule: (String) -> Unit,
@@ -146,9 +166,18 @@ fun ChatScreen(
 
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val room = state.activeRoom
     val activeGame = MiniGame.fromRaw(room?.activeGame)
     var showReactionBar by remember { mutableStateOf(false) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(1300L)
+            highlightedMessageId = null
+        }
+    }
 
     val timelineEntries = remember(state.messages, state.blindCards, state.trustCapsules) {
         buildList {
@@ -160,6 +189,33 @@ fun ChatScreen(
                 add(ChatTimelineEntry.PendingCapsuleEntry(it))
             }
         }.sortedBy { it.createdAtMillis }
+    }
+
+    val (lastMineId, lastSeenMineId) = remember(
+        state.messages,
+        currentUserId,
+        state.peerLastSeenTs,
+        state.peerLastSeenMessageId
+    ) {
+        var latestMine = ""
+        var latestSeenMine = ""
+        state.messages.forEach { msg ->
+            val kind = MessageKind.fromRaw(msg.kind)
+            val isStandardChat = kind == MessageKind.TEXT ||
+                kind == MessageKind.ICEBREAKER ||
+                kind == MessageKind.GAME_PROMPT ||
+                kind == MessageKind.REACTION
+            val mine = msg.isMine || msg.senderId == currentUserId
+            if (mine && isStandardChat) {
+                latestMine = msg.id
+                val seen = (state.peerLastSeenMessageId.isNotBlank() && msg.id == state.peerLastSeenMessageId) ||
+                    (state.peerLastSeenTs > 0L && msg.createdAtMillis <= state.peerLastSeenTs)
+                if (seen) {
+                    latestSeenMine = msg.id
+                }
+            }
+        }
+        latestMine to latestSeenMine
     }
 
     LaunchedEffect(timelineEntries.size, state.isStrangerTyping) {
@@ -265,6 +321,27 @@ fun ChatScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+
+                        IconButton(
+                            onClick = onToggleSound,
+                            modifier = Modifier.testTag("chat_sound_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (state.soundEnabled)
+                                    Icons.Outlined.NotificationsActive
+                                else
+                                    Icons.Outlined.NotificationsOff,
+                                contentDescription = if (state.soundEnabled)
+                                    "Mute notification sounds"
+                                else
+                                    "Enable notification sounds",
+                                tint = if (state.soundEnabled)
+                                    MaterialTheme.colorScheme.secondary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
 
                         IconButton(
@@ -391,10 +468,51 @@ fun ChatScreen(
                 ) { entry ->
                     when (entry) {
                         is ChatTimelineEntry.MessageEntry -> {
+                            val msg = entry.message
+                            val isMine = msg.isMine || msg.senderId == currentUserId
+                            val receiptStatus = remember(
+                                msg.id,
+                                isMine,
+                                lastMineId,
+                                lastSeenMineId,
+                                state.peerSeenAtMillis,
+                                state.chatSeconds
+                            ) {
+                                when {
+                                    !isMine -> null
+                                    lastSeenMineId.isNotBlank() && msg.id == lastSeenMineId ->
+                                        InstagramReceiptStatus(
+                                            isSeen = true,
+                                            label = formatInstagramSeenLabel(state.peerSeenAtMillis)
+                                        )
+                                    lastMineId.isNotBlank() && msg.id == lastMineId && msg.id != lastSeenMineId ->
+                                        InstagramReceiptStatus(
+                                            isSeen = false,
+                                            label = "Sent"
+                                        )
+                                    else -> null
+                                }
+                            }
                             ChatBubble(
-                                message = entry.message,
-                                isMine = entry.message.isMine || entry.message.senderId == currentUserId,
+                                message = msg,
+                                isMine = isMine,
                                 isDarkTheme = state.darkMode,
+                                currentUserId = currentUserId,
+                                isHighlighted = highlightedMessageId == msg.id,
+                                receiptStatus = receiptStatus,
+                                onReplyClick = { onReplyToMessage(msg) },
+                                onQuotedMessageClick = { targetId ->
+                                    val targetIdx = timelineEntries.indexOfFirst {
+                                        it is ChatTimelineEntry.MessageEntry && it.message.id == targetId
+                                    }
+                                    if (targetIdx >= 0) {
+                                        highlightedMessageId = targetId
+                                        coroutineScope.launch {
+                                            // +1 accounts for the "connected_note" header item
+                                            listState.animateScrollToItem(targetIdx + 1)
+                                        }
+                                    }
+                                },
                                 onCopyNote = { note ->
                                     clipboard.setText(AnnotatedString(note))
                                     onCopiedFeedback()
@@ -472,6 +590,69 @@ fun ChatScreen(
                 }
             }
 
+            // --- Active Reply Preview Banner (Instagram DM style) ---
+            AnimatedVisibility(
+                visible = state.replyingTo != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                val target = state.replyingTo
+                if (target != null) {
+                    val targetIsMine = target.isMine || target.senderId == currentUserId
+                    val replySnippet = remember(target.kind, target.text) {
+                        RitualPayloadCodec.humanPreviewFor(target.kind, target.text)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (targetIsMine) "Replying to yourself" else "Replying to Stranger",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = replySnippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onCancelReply,
+                                    modifier = Modifier.testTag("cancel_reply_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Cancel reply",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- Clean Minimalist Composer ---
             Surface(
                 color = MaterialTheme.colorScheme.background,
@@ -525,7 +706,7 @@ fun ChatScreen(
                             onValueChange = onDraftChange,
                             placeholder = {
                                 Text(
-                                    text = "Message…",
+                                    text = if (state.replyingTo != null) "Write a reply…" else "Message…",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -570,6 +751,22 @@ fun ChatScreen(
     }
 }
 
+data class InstagramReceiptStatus(
+    val isSeen: Boolean,
+    val label: String,
+)
+
+private fun formatInstagramSeenLabel(seenAtMillis: Long): String {
+    if (seenAtMillis <= 0L) return "Seen"
+    val diffSec = ((System.currentTimeMillis() - seenAtMillis).coerceAtLeast(0L)) / 1000L
+    return when {
+        diffSec < 45L -> "Seen just now"
+        diffSec < 3600L -> "Seen ${diffSec / 60L}m ago"
+        else -> "Seen ${diffSec / 3600L}h ago"
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatBubble(
     message: ChatMessage,
@@ -577,6 +774,11 @@ fun ChatBubble(
     isDarkTheme: Boolean,
     onCopyNote: (String) -> Unit,
     onPlaySharedTrack: ((SharedTrack) -> Unit)? = null,
+    currentUserId: String = "",
+    isHighlighted: Boolean = false,
+    receiptStatus: InstagramReceiptStatus? = null,
+    onReplyClick: (() -> Unit)? = null,
+    onQuotedMessageClick: ((String) -> Unit)? = null,
 ) {
     val kind = MessageKind.fromRaw(message.kind)
 
@@ -620,71 +822,292 @@ fun ChatBubble(
         else -> Unit
     }
 
-    val arrangement = if (isMine) Arrangement.End else Arrangement.Start
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = arrangement
-    ) {
-        when (kind) {
-            MessageKind.REACTION -> {
-                Text(
-                    text = message.text,
-                    fontSize = 32.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val swipeModifier = if (onReplyClick != null) {
+        Modifier
+            .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+            .pointerInput(message.id) {
+                var triggered = false
+                detectHorizontalDragGestures(
+                    onDragStart = { triggered = false },
+                    onDragEnd = { dragOffsetPx = 0f },
+                    onDragCancel = { dragOffsetPx = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        val next = if (isMine) {
+                            (dragOffsetPx + dragAmount).coerceIn(-120f, 0f)
+                        } else {
+                            (dragOffsetPx + dragAmount).coerceIn(0f, 120f)
+                        }
+                        dragOffsetPx = next
+                        if (!triggered && kotlin.math.abs(next) >= 72f) {
+                            triggered = true
+                            change.consume()
+                            onReplyClick()
+                        }
+                    }
                 )
             }
+    } else {
+        Modifier
+    }
 
-            MessageKind.ICEBREAKER, MessageKind.GAME_PROMPT -> {
+    val horizontalAlign = if (isMine) Alignment.End else Alignment.Start
+    val rowArrangement = if (isMine) Arrangement.End else Arrangement.Start
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isHighlighted) {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                } else {
+                    Modifier
+                }
+            ),
+        horizontalAlignment = horizontalAlign
+    ) {
+        // --- Quoted Reply Context Above Message Bubble ---
+        val quote = message.replyTo
+        if (quote != null && quote.text.isNotBlank()) {
+            val caption = remember(isMine, quote.senderId, currentUserId) {
+                when {
+                    currentUserId.isBlank() -> "Replied"
+                    isMine && quote.senderId == currentUserId -> "You replied to yourself"
+                    isMine -> "You replied to Stranger"
+                    quote.senderId == currentUserId -> "Stranger replied to you"
+                    else -> "Stranger replied"
+                }
+            }
+            Column(
+                horizontalAlignment = horizontalAlign,
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.widthIn(max = 310.dp)
+                    modifier = Modifier
+                        .widthIn(max = 264.dp)
+                        .then(
+                            if (onQuotedMessageClick != null && quote.id.isNotBlank()) {
+                                Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onQuotedMessageClick(quote.id) }
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
-                    Row(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .width(3.dp)
-                                .height(38.dp)
-                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                                .width(2.5.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = if (kind == MessageKind.ICEBREAKER) "Prompt" else "Game",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = quote.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
+        }
 
-            else -> {
-                Surface(
-                    color = if (isMine) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
-                    border = if (isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(
+        // --- Message Bubble + Accessible 48dp Reply Action ---
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(swipeModifier),
+            horizontalArrangement = rowArrangement,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isMine && onReplyClick != null) {
+                IconButton(
+                    onClick = onReplyClick,
+                    modifier = Modifier.testTag("reply_btn_${message.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Reply to message",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
+            when (kind) {
+                MessageKind.REACTION -> {
+                    Text(
+                        text = message.text,
+                        fontSize = 32.sp,
+                        modifier = Modifier
+                            .then(
+                                if (onReplyClick != null) {
+                                    Modifier.combinedClickable(
+                                        onClick = {},
+                                        onLongClick = onReplyClick,
+                                        onDoubleClick = onReplyClick
+                                    )
+                                } else Modifier
+                            )
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+
+                MessageKind.ICEBREAKER, MessageKind.GAME_PROMPT -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .widthIn(max = 286.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .then(
+                                if (onReplyClick != null) {
+                                    Modifier.combinedClickable(
+                                        onClick = {},
+                                        onLongClick = onReplyClick,
+                                        onDoubleClick = onReplyClick
+                                    )
+                                } else Modifier
+                            )
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(38.dp)
+                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = if (kind == MessageKind.ICEBREAKER) "Prompt" else "Game",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    val bubbleShape = RoundedCornerShape(
                         topStart = 14.dp,
                         topEnd = 14.dp,
                         bottomStart = if (isMine) 14.dp else 3.dp,
                         bottomEnd = if (isMine) 3.dp else 14.dp
-                    ),
-                    modifier = Modifier.widthIn(max = 296.dp)
+                    )
+                    Surface(
+                        color = if (isMine) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
+                        border = if (isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = bubbleShape,
+                        modifier = Modifier
+                            .widthIn(max = 276.dp)
+                            .clip(bubbleShape)
+                            .then(
+                                if (onReplyClick != null) {
+                                    Modifier.combinedClickable(
+                                        onClick = {},
+                                        onLongClick = {
+                                            onReplyClick()
+                                        },
+                                        onDoubleClick = {
+                                            onReplyClick()
+                                        }
+                                    )
+                                } else Modifier
+                            )
+                    ) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                            color = if (isMine) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!isMine && onReplyClick != null) {
+                IconButton(
+                    onClick = onReplyClick,
+                    modifier = Modifier.testTag("reply_btn_${message.id}")
                 ) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = if (isMine) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Reply to stranger's message",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(17.dp)
                     )
                 }
+            }
+        }
+
+        // --- Instagram DM Style Sent / Seen Status Under Outgoing Bubble ---
+        if (isMine && receiptStatus != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .padding(top = 3.dp, end = 4.dp)
+                    .testTag("ig_receipt_${if (receiptStatus.isSeen) "seen" else "sent"}")
+            ) {
+                if (receiptStatus.isSeen) {
+                    Icon(
+                        imageVector = Icons.Outlined.Visibility,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+                Text(
+                    text = receiptStatus.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = if (receiptStatus.isSeen) FontWeight.Medium else FontWeight.Normal
+                    ),
+                    color = if (receiptStatus.isSeen)
+                        MaterialTheme.colorScheme.secondary
+                    else
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

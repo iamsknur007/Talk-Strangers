@@ -41,14 +41,17 @@ class ChatVaultRepository(
         dao.observeMessagesForSession(roomId)
             .map { list ->
                 list.map { entity ->
+                    val decryptedRaw = SqlVaultCrypto.decrypt(entity.encryptedBody, entity.bodyIv)
+                    val (cleanText, replyQuote) = com.example.data.RitualPayloadCodec.decodeVaultBody(decryptedRaw)
                     ChatMessage(
                         id = entity.messageId,
                         roomId = entity.roomId,
                         senderId = entity.senderId,
                         isMine = entity.isMine,
-                        text = SqlVaultCrypto.decrypt(entity.encryptedBody, entity.bodyIv),
+                        text = cleanText,
                         kind = entity.kind,
-                        createdAtMillis = entity.createdAtMillis
+                        createdAtMillis = entity.createdAtMillis,
+                        replyTo = replyQuote
                     )
                 }
             }
@@ -79,7 +82,8 @@ class ChatVaultRepository(
         totalMessageCount: Int,
         durationSeconds: Long,
     ) = withContext(Dispatchers.IO) {
-        val bodyEnc = SqlVaultCrypto.encrypt(message.text)
+        val encodedBody = com.example.data.RitualPayloadCodec.encodeVaultBody(message.text, message.replyTo)
+        val bodyEnc = SqlVaultCrypto.encrypt(encodedBody)
         val previewText = com.example.data.RitualPayloadCodec.humanPreviewFor(message.kind, message.text)
         val previewEnc = SqlVaultCrypto.encrypt(previewText.take(140))
         dao.insertMessage(

@@ -86,6 +86,7 @@ fun VaultScreen(
         VaultSessionDetailView(
             session = activeSession,
             messages = state.selectedVaultMessages,
+            currentUserId = state.myAnonId,
             isDarkTheme = state.darkMode,
             onBack = { onSelectSession(null) },
             onDelete = { onDeleteSession(activeSession.roomId) },
@@ -314,6 +315,7 @@ private fun VaultSessionsListView(
 private fun VaultSessionDetailView(
     session: SavedChatSummary,
     messages: List<ChatMessage>,
+    currentUserId: String,
     isDarkTheme: Boolean,
     onBack: () -> Unit,
     onDelete: () -> Unit,
@@ -400,6 +402,7 @@ private fun VaultSessionDetailView(
                         message = msg,
                         isMine = msg.isMine,
                         isDarkTheme = isDarkTheme,
+                        currentUserId = currentUserId,
                         onCopyNote = { note ->
                             clipboard.setText(AnnotatedString(note))
                             onCopiedFeedback()

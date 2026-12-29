@@ -128,7 +128,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=13" />
+  <link rel="stylesheet" href="./styles.css?v=14" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -144,6 +144,19 @@
         </span>
       </div>
       <div class="topbar-actions">
+        <button id="topbarNotifyBtn" class="icon-btn notif-toggle-btn" type="button" aria-label="Toggle browser notifications and sound" title="Notifications &amp; sound">
+          <svg id="topbarBellOn" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path>
+            <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
+          </svg>
+          <svg id="topbarBellOff" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"></path>
+            <path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"></path>
+            <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
+            <line x1="2" x2="22" y1="2" y2="22"></line>
+          </svg>
+          <span id="topbarNotifDot" class="notif-live-dot hidden"></span>
+        </button>
         <button id="themeToggleBtn" class="icon-btn" aria-label="Switch theme">
           <svg id="iconSun" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4"></circle>
@@ -278,6 +291,20 @@
               <line x1="23" x2="17" y1="9" y2="15"></line>
               <line x1="17" x2="23" y1="9" y2="15"></line>
             </svg>
+          </button>
+
+          <button type="button" id="chatNotifyBtn" class="icon-btn notif-toggle-btn" aria-label="Toggle notifications and sound" title="Notifications &amp; sound">
+            <svg id="chatBellOn" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path>
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
+            </svg>
+            <svg id="chatBellOff" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"></path>
+              <path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"></path>
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
+              <line x1="2" x2="22" y1="2" y2="22"></line>
+            </svg>
+            <span id="chatNotifDot" class="notif-live-dot hidden"></span>
           </button>
 
           <button type="button" id="reportChatBtn" class="icon-btn" aria-label="Report stranger" title="Report">
@@ -418,6 +445,15 @@
         </div>
 
         <div id="piiWarningBox" class="pii-warning hidden"></div>
+
+        <div id="replyPreviewBar" class="reply-preview-bar hidden" role="status" aria-live="polite">
+          <div class="reply-preview-accent" aria-hidden="true"></div>
+          <div class="reply-preview-copy">
+            <span id="replyPreviewAuthor" class="reply-preview-author">Replying to Stranger</span>
+            <span id="replyPreviewSnippet" class="reply-preview-snippet"></span>
+          </div>
+          <button type="button" id="cancelReplyBtn" class="icon-btn-sm" aria-label="Cancel reply" title="Cancel reply">✕</button>
+        </div>
 
         <form id="composerForm" class="composer-bar">
           <button type="button" id="chatIcebreakerBtn" class="icon-btn plus-tray-btn" aria-label="Shared rituals, questions, and mini-games" title="Shared rituals &amp; prompts">
@@ -591,6 +627,24 @@
               <button type="button" class="topic-tile" data-wp="EMERALD_GLOW">Warmth</button>
               <button type="button" class="topic-tile" data-wp="MINIMAL">Clean</button>
             </div>
+          </div>
+        </div>
+
+        <div class="spec-sheet">
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Web notifications</strong>
+              <small id="notifPermissionDesc" class="block-muted">Desktop &amp; background alerts when matched or messaged</small>
+            </div>
+            <button type="button" id="settingsNotifBtn" class="outline-btn-sm">Enable</button>
+          </div>
+
+          <div class="spec-row row-between">
+            <div>
+              <strong class="row-title">Notification sounds</strong>
+              <small id="soundModeDesc" class="block-muted">Acoustic chimes for new messages, replies &amp; matches</small>
+            </div>
+            <button type="button" id="settingsSoundBtn" class="outline-btn-sm">On</button>
           </div>
         </div>
 
@@ -970,6 +1024,6 @@
     </section>
   </noscript>
 
-  <script type="module" src="./app.js?v=13"></script>
+  <script type="module" src="./app.js?v=14"></script>
 </body>
 </html>

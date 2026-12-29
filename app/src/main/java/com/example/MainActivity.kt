@@ -36,6 +36,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -105,6 +109,21 @@ private fun TalkStrangesApp() {
     )
 
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vm.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> vm.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -265,6 +284,9 @@ private fun TalkStrangesApp() {
                             onDraftChange = vm::onDraftChanged,
                             onSend = { vm.sendMessage() },
                             onSendReaction = vm::sendReaction,
+                            onReplyToMessage = vm::startReplyTo,
+                            onCancelReply = vm::cancelReply,
+                            onToggleSound = vm::toggleSoundEnabled,
                             onOpenIcebreakers = vm::openIcebreakerSheet,
                             onAnswerBlindCard = { cardId -> vm.openBlindCardComposer(cardId) },
                             onUnlockCapsule = { capId -> vm.openTrustCapsuleSheet(capId) },
@@ -331,6 +353,7 @@ private fun TalkStrangesApp() {
                             state = state,
                             onBack = vm::navigateHome,
                             onToggleTheme = vm::toggleTheme,
+                            onToggleSound = vm::toggleSoundEnabled,
                             onSelectWallpaper = vm::selectWallpaper,
                             onOpenVault = { vm.openVault() },
                             onShredVault = vm::shredAllVaultSessions,

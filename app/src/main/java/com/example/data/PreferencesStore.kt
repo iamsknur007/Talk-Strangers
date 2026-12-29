@@ -17,6 +17,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class LocalPrefs(
     val anonId: String = "",
     val darkMode: Boolean = true,
+    val soundEnabled: Boolean = true,
     val region: Region = Region.BANGLADESH,
     val language: ChatLanguage = ChatLanguage.BOTH,
     val topic: ChatTopic = ChatTopic.ANY,
@@ -32,6 +33,7 @@ class PreferencesStore(context: Context) {
     private object Keys {
         val ANON_ID = stringPreferencesKey("anon_id")
         val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val REGION = stringPreferencesKey("region")
         val LANGUAGE = stringPreferencesKey("language")
         val TOPIC = stringPreferencesKey("topic")
@@ -45,6 +47,7 @@ class PreferencesStore(context: Context) {
         LocalPrefs(
             anonId = prefs[Keys.ANON_ID].orEmpty(),
             darkMode = prefs[Keys.DARK_MODE] ?: true,
+            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             region = Region.fromRaw(prefs[Keys.REGION]),
             language = ChatLanguage.fromRaw(prefs[Keys.LANGUAGE]),
             topic = ChatTopic.fromRaw(prefs[Keys.TOPIC]),
@@ -76,6 +79,10 @@ class PreferencesStore(context: Context) {
 
     suspend fun setDarkMode(dark: Boolean) {
         store.edit { it[Keys.DARK_MODE] = dark }
+    }
+
+    suspend fun setSoundEnabled(enabled: Boolean) {
+        store.edit { it[Keys.SOUND_ENABLED] = enabled }
     }
 
     suspend fun setRegion(region: Region) {

@@ -11,6 +11,7 @@ import com.example.data.MiniGame
 import com.example.data.MusicSourceType
 import com.example.data.MusicSyncAction
 import com.example.data.Region
+import com.example.data.ReplyQuote
 import com.example.data.SharedTrack
 import com.example.data.SketchColor
 import com.example.data.SketchStroke
@@ -30,6 +31,12 @@ import org.json.JSONObject
 sealed interface RelayEvent {
     data class Matched(val room: ChatRoom) : RelayEvent
     data class MessageReceived(val message: ChatMessage) : RelayEvent
+    data class PeerSeenReceived(
+        val senderId: String,
+        val messageId: String,
+        val seenUpToTs: Long,
+        val seenAtMs: Long,
+    ) : RelayEvent
     data class PeerTyping(val isTyping: Boolean) : RelayEvent
     data class GameUpdated(val game: MiniGame, val promptIndex: Long) : RelayEvent
     data class PeerLeft(val roomId: String) : RelayEvent
@@ -252,6 +259,32 @@ class LiveRelayEngine(
                 put("text", message.text)
                 put("kind", message.kind)
                 put("ts", message.createdAtMillis)
+                message.replyTo?.takeIf { it.text.isNotBlank() }?.let { quote ->
+                    put(
+                        "replyTo",
+                        JSONObject().apply {
+                            put("id", quote.id)
+                            put("text", quote.text.take(180))
+                            put("senderId", quote.senderId)
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    fun sendMessageSeen(
+        messageId: String,
+        seenUpToTs: Long,
+        seenAtMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "MSG_SEEN")
+                put("senderId", myAnonId)
+                put("messageId", messageId)
+                put("seenUpToTs", seenUpToTs)
+                put("seenAt", seenAtMs)
             }
         )
     }
@@ -633,6 +666,16 @@ class LiveRelayEngine(
 
         when (json.optString("type")) {
             "MSG" -> {
+                val parsedReply = json.optJSONObject("replyTo")?.let { r ->
+                    val rText = r.optString("text")
+                    if (rText.isNotBlank()) {
+                        ReplyQuote(
+                            id = r.optString("id"),
+                            text = rText.take(180),
+                            senderId = r.optString("senderId")
+                        )
+                    } else null
+                }
                 val msg = ChatMessage(
                     id = json.optString("id", CodeGenerator.messageId()),
                     roomId = room.id,
@@ -640,10 +683,26 @@ class LiveRelayEngine(
                     isMine = false,
                     text = json.optString("text"),
                     kind = json.optString("kind", MessageKind.TEXT.name),
-                    createdAtMillis = json.optLong("ts", System.currentTimeMillis())
+                    createdAtMillis = json.optLong("ts", System.currentTimeMillis()),
+                    replyTo = parsedReply
                 )
                 if (msg.text.isNotBlank()) {
                     _events.tryEmit(RelayEvent.MessageReceived(msg))
+                }
+            }
+            "MSG_SEEN" -> {
+                val msgId = json.optString("messageId")
+                val seenUpToTs = json.optLong("seenUpToTs", 0L)
+                val seenAtMs = json.optLong("seenAt", System.currentTimeMillis())
+                if (seenUpToTs > 0L || msgId.isNotBlank()) {
+                    _events.tryEmit(
+                        RelayEvent.PeerSeenReceived(
+                            senderId = senderId,
+                            messageId = msgId,
+                            seenUpToTs = seenUpToTs,
+                            seenAtMs = seenAtMs
+                        )
+                    )
                 }
             }
             "TYPING" -> {

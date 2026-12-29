@@ -1425,6 +1425,16 @@ class SecureWebVault {
   async saveMessage(room, msg, totalCount, durationSeconds) {
     const db = await this.openDb();
     const bodyEnc = await this.encryptField(msg.text);
+    const replyEnc =
+      msg.replyTo && msg.replyTo.text
+        ? await this.encryptField(
+            JSON.stringify({
+              id: String(msg.replyTo.id || ""),
+              text: String(msg.replyTo.text || "").slice(0, 180),
+              senderId: String(msg.replyTo.senderId || ""),
+            })
+          )
+        : null;
     const readablePreview = humanPreviewFor(msg.kind, msg.text).slice(0, 140);
     const prevEnc = await this.encryptField(readablePreview);
     await new Promise((resolve, reject) => {
@@ -1437,6 +1447,8 @@ class SecureWebVault {
         kind: msg.kind,
         encryptedBody: bodyEnc.ct,
         bodyIv: bodyEnc.iv,
+        encryptedReply: replyEnc ? replyEnc.ct : null,
+        replyIv: replyEnc ? replyEnc.iv : null,
         ts: msg.ts,
       });
       const sessStore = tx.objectStore("sessions");
@@ -1517,6 +1529,20 @@ class SecureWebVault {
     raw.sort((a, b) => (a.ts || 0) - (b.ts || 0));
     const out = [];
     for (const m of raw) {
+      let replyTo = null;
+      if (m.encryptedReply && m.replyIv) {
+        try {
+          const decReply = await this.decryptField(m.encryptedReply, m.replyIv);
+          const parsed = JSON.parse(decReply);
+          if (parsed && parsed.text) {
+            replyTo = {
+              id: String(parsed.id || ""),
+              text: String(parsed.text),
+              senderId: String(parsed.senderId || ""),
+            };
+          }
+        } catch {}
+      }
       out.push({
         id: m.id,
         roomId: m.roomId,
@@ -1525,6 +1551,7 @@ class SecureWebVault {
         kind: m.kind,
         ts: m.ts,
         text: await this.decryptField(m.encryptedBody, m.bodyIv),
+        replyTo,
       });
     }
     return out;
@@ -1917,6 +1944,380 @@ let lastTypingSent = false;
 let activeIcebreakerPack = "Bangla";
 let selectedReportReason = "HARASSMENT";
 
+// Reply, Instagram-Style Seen Receipts, Web Notifications & Notification Sounds State
+const BASE_DOCUMENT_TITLE =
+  document.title || "TalkStrangers — Free Anonymous 1-on-1 Stranger Chat & Shared Music Room";
+let activeReplyTarget = null; // { id, text, senderId, isMine }
+let peerLastSeenTs = 0;
+let peerLastSeenMsgId = "";
+let peerSeenAtMs = 0;
+let myLastAckedIncomingTs = 0;
+let unreadBackgroundCount = 0;
+
+class WebNotificationSoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.lastIncomingToneMs = 0;
+  }
+
+  ensureCtx() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  unlock() {
+    this.ensureCtx();
+  }
+
+  playToneStep(ctx, freq, startOffset, duration, peakGain, type = "sine") {
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peakGain, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  playIncomingMessage(isBackground = false) {
+    if (!prefs?.soundEnabled) return;
+    const nowMs = Date.now();
+    if (nowMs - this.lastIncomingToneMs < 650) return;
+    this.lastIncomingToneMs = nowMs;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const vol = isBackground ? 0.14 : 0.085;
+    // Warm modern 2-note glass marimba chime (D5 -> A5)
+    this.playToneStep(ctx, 587.33, 0, 0.12, vol, "sine");
+    this.playToneStep(ctx, 880.0, 0.065, 0.18, vol * 1.1, "triangle");
+  }
+
+  playOutgoingSent() {
+    if (!prefs?.soundEnabled) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    // Subtle soft air pop on send
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(540, now + 0.045);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.032, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  playMatchFound() {
+    if (!prefs?.soundEnabled) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    // Warm rising chord (C5 -> E5 -> G5 -> C6)
+    this.playToneStep(ctx, 523.25, 0, 0.13, 0.095, "sine");
+    this.playToneStep(ctx, 659.25, 0.06, 0.14, 0.105, "sine");
+    this.playToneStep(ctx, 783.99, 0.12, 0.16, 0.115, "triangle");
+    this.playToneStep(ctx, 1046.5, 0.18, 0.24, 0.11, "sine");
+  }
+}
+
+const notifSounds = new WebNotificationSoundEngine();
+
+function isWindowActivelyFocused() {
+  if (document.visibilityState !== "visible") return false;
+  if (typeof document.hasFocus === "function") {
+    return document.hasFocus();
+  }
+  return true;
+}
+
+function isChatActivelyViewed() {
+  if (!activeRoom) return false;
+  const chatEl = document.getElementById("viewChat");
+  if (!chatEl || !chatEl.classList.contains("active")) return false;
+  return isWindowActivelyFocused();
+}
+
+function resetUnreadTabBadge() {
+  unreadBackgroundCount = 0;
+  document.title = BASE_DOCUMENT_TITLE;
+}
+
+function triggerBrowserNotification({ title, body, tag = "talkstrangers-chat", isMatch = false }) {
+  const inBg = !isWindowActivelyFocused();
+  if (isMatch) {
+    notifSounds.playMatchFound();
+  } else {
+    notifSounds.playIncomingMessage(inBg);
+  }
+
+  if (!inBg) return;
+
+  unreadBackgroundCount += 1;
+  document.title = `(${unreadBackgroundCount}) ${title} — TalkStrangers`;
+
+  if (!prefs.notificationsEnabled) return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+
+  try {
+    const n = new Notification(title, {
+      body: String(body || "").slice(0, 180),
+      icon: "./favicon.svg",
+      badge: "./favicon.svg",
+      tag,
+      renotify: true,
+      silent: true, // Our WebAudio chime plays clean cross-platform sound without OS double-beep
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {}
+      n.close();
+      resetUnreadTabBadge();
+      if (activeRoom) {
+        switchView("viewChat");
+        emitSeenForLatestIncomingIfVisible();
+      }
+    };
+  } catch {}
+}
+
+async function maybePromptNotificationPermissionOnce() {
+  if (!("Notification" in window)) return;
+  if (!prefs.notificationsEnabled) return;
+  if (Notification.permission === "default" && !prefs.notifAskedOnce) {
+    prefs.notifAskedOnce = true;
+    savePrefs();
+    try {
+      await Notification.requestPermission();
+      syncNotificationUiControls();
+    } catch {}
+  }
+}
+
+async function toggleOrRequestNotifications() {
+  notifSounds.unlock();
+  if (!("Notification" in window)) {
+    prefs.soundEnabled = !prefs.soundEnabled;
+    savePrefs();
+    syncNotificationUiControls();
+    if (prefs.soundEnabled) notifSounds.playIncomingMessage(false);
+    showToast(prefs.soundEnabled ? "Notification sounds enabled" : "Notification sounds muted");
+    return;
+  }
+
+  if (Notification.permission === "default") {
+    try {
+      const result = await Notification.requestPermission();
+      prefs.notifAskedOnce = true;
+      if (result === "granted") {
+        prefs.notificationsEnabled = true;
+        prefs.soundEnabled = true;
+        savePrefs();
+        syncNotificationUiControls();
+        notifSounds.playMatchFound();
+        showToast("Web notifications & sounds enabled");
+      } else {
+        savePrefs();
+        syncNotificationUiControls();
+        showToast("Browser notifications blocked — sounds remain active");
+      }
+    } catch {}
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    prefs.soundEnabled = !prefs.soundEnabled;
+    savePrefs();
+    syncNotificationUiControls();
+    if (prefs.soundEnabled) notifSounds.playIncomingMessage(false);
+    showToast(
+      prefs.soundEnabled
+        ? "Sound chimes ON (allow browser notifications via address bar lock icon)"
+        : "Notification sounds muted"
+    );
+    return;
+  }
+
+  // Permission is "granted" — toggle notifications cleanly
+  prefs.notificationsEnabled = !prefs.notificationsEnabled;
+  savePrefs();
+  syncNotificationUiControls();
+  if (prefs.notificationsEnabled) {
+    notifSounds.playIncomingMessage(false);
+    showToast("Web notifications ON");
+  } else {
+    showToast("Web notifications paused");
+  }
+}
+
+function toggleNotificationSoundsOnly() {
+  notifSounds.unlock();
+  prefs.soundEnabled = !prefs.soundEnabled;
+  savePrefs();
+  syncNotificationUiControls();
+  if (prefs.soundEnabled) {
+    notifSounds.playIncomingMessage(false);
+    showToast("Notification sounds ON");
+  } else {
+    showToast("Notification sounds OFF");
+  }
+}
+
+function syncNotificationUiControls() {
+  const supported = "Notification" in window;
+  const perm = supported ? Notification.permission : "unsupported";
+  const notifLive = supported && perm === "granted" && prefs.notificationsEnabled;
+  const anyAlertActive = notifLive || prefs.soundEnabled;
+
+  for (const prefix of ["topbar", "chat"]) {
+    const onIcon = document.getElementById(`${prefix}BellOn`);
+    const offIcon = document.getElementById(`${prefix}BellOff`);
+    const dot = document.getElementById(`${prefix}NotifDot`);
+    if (onIcon && offIcon) {
+      onIcon.classList.toggle("hidden", !anyAlertActive);
+      offIcon.classList.toggle("hidden", anyAlertActive);
+    }
+    if (dot) {
+      dot.classList.toggle("hidden", !notifLive);
+    }
+  }
+
+  const descEl = document.getElementById("notifPermissionDesc");
+  const btnEl = document.getElementById("settingsNotifBtn");
+  if (descEl && btnEl) {
+    if (!supported) {
+      descEl.textContent = "Not supported in this browser";
+      btnEl.textContent = "Unavailable";
+      btnEl.disabled = true;
+    } else if (perm === "denied") {
+      descEl.textContent = "Blocked in browser — click lock/tune icon in address bar to allow";
+      btnEl.textContent = "Blocked";
+    } else if (perm === "default") {
+      descEl.textContent = "Get desktop alerts when matched or messaged in another tab";
+      btnEl.textContent = "Enable";
+    } else if (prefs.notificationsEnabled) {
+      descEl.textContent = "Active — desktop alerts when tab is in the background";
+      btnEl.textContent = "On";
+    } else {
+      descEl.textContent = "Paused — click to resume background alerts";
+      btnEl.textContent = "Off";
+    }
+  }
+
+  const soundDesc = document.getElementById("soundModeDesc");
+  const soundBtn = document.getElementById("settingsSoundBtn");
+  if (soundDesc && soundBtn) {
+    soundDesc.textContent = prefs.soundEnabled
+      ? "Chimes active for incoming messages, replies & matches"
+      : "Muted — silent chat & notifications";
+    soundBtn.textContent = prefs.soundEnabled ? "On" : "Off";
+  }
+}
+
+function setReplyTarget(msg) {
+  if (!msg || !activeRoom) return;
+  const snippet = humanPreviewFor(msg.kind, msg.text).replace(/\s+/g, " ").trim().slice(0, 160);
+  if (!snippet) return;
+  activeReplyTarget = {
+    id: msg.id,
+    text: snippet,
+    senderId: msg.senderId || (msg.isMine ? prefs.anonId : activeRoom.peerId || "peer"),
+    isMine: Boolean(msg.isMine),
+  };
+  renderReplyComposerBar();
+  const input = document.getElementById("messageInput");
+  if (input) input.focus();
+}
+
+function clearReplyTarget() {
+  activeReplyTarget = null;
+  renderReplyComposerBar();
+}
+
+function renderReplyComposerBar() {
+  const bar = document.getElementById("replyPreviewBar");
+  if (!bar) return;
+  if (!activeReplyTarget) {
+    bar.classList.add("hidden");
+    return;
+  }
+  const authorEl = document.getElementById("replyPreviewAuthor");
+  const snippetEl = document.getElementById("replyPreviewSnippet");
+  if (authorEl) {
+    authorEl.textContent = activeReplyTarget.isMine
+      ? "Replying to yourself"
+      : "Replying to Stranger";
+  }
+  if (snippetEl) {
+    snippetEl.textContent = activeReplyTarget.text;
+  }
+  bar.classList.remove("hidden");
+}
+
+function scrollToQuotedMessage(targetMsgId, containerEl) {
+  if (!targetMsgId) return;
+  const scope = containerEl || document.getElementById("messagesList");
+  if (!scope) return;
+  const target = Array.from(scope.querySelectorAll("[data-msg-id]")).find(
+    (el) => el.dataset.msgId === targetMsgId
+  );
+  if (!target) return;
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.remove("msg-highlight-pulse");
+  void target.offsetWidth;
+  target.classList.add("msg-highlight-pulse");
+  setTimeout(() => target.classList.remove("msg-highlight-pulse"), 1300);
+}
+
+async function emitSeenForLatestIncomingIfVisible() {
+  if (!isChatActivelyViewed()) return;
+  let latestIncoming = null;
+  for (let i = activeMessages.length - 1; i >= 0; i--) {
+    if (!activeMessages[i].isMine) {
+      latestIncoming = activeMessages[i];
+      break;
+    }
+  }
+  if (!latestIncoming) return;
+  const ts = Number(latestIncoming.ts || 0);
+  if (ts <= myLastAckedIncomingTs) return;
+  myLastAckedIncomingTs = ts;
+
+  await publishRoomEncrypted({
+    type: "MSG_SEEN",
+    senderId: prefs.anonId,
+    messageId: latestIncoming.id,
+    seenUpToTs: ts,
+    seenAt: Date.now(),
+  });
+}
+
+function formatInstagramSeenLabel(seenAtMs) {
+  if (!seenAtMs) return "Seen";
+  const diffSec = Math.max(0, Math.floor((Date.now() - seenAtMs) / 1000));
+  if (diffSec < 45) return "Seen just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `Seen ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `Seen ${hrs}h ago`;
+}
+
 function loadPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_PREFS_KEY) || "{}");
@@ -1928,6 +2329,9 @@ function loadPrefs() {
       language: raw.language || "BOTH",
       topic: raw.topic || "ANY",
       wallpaper: raw.wallpaper || "OBSIDIAN",
+      notificationsEnabled: raw.notificationsEnabled !== false,
+      soundEnabled: raw.soundEnabled !== false,
+      notifAskedOnce: Boolean(raw.notifAskedOnce),
       totalChats: Number(raw.totalChats || 0),
       blockedIds: Array.isArray(raw.blockedIds) ? raw.blockedIds : [],
       recentCodes: Array.isArray(raw.recentCodes) ? raw.recentCodes : [],
@@ -1942,6 +2346,9 @@ function loadPrefs() {
       language: "BOTH",
       topic: "ANY",
       wallpaper: "OBSIDIAN",
+      notificationsEnabled: true,
+      soundEnabled: true,
+      notifAskedOnce: false,
       totalChats: 0,
       blockedIds: [],
       recentCodes: [],
@@ -1984,6 +2391,12 @@ function resetRitualsMemory() {
   drawingStroke = null;
   activeAmbientSound = "NONE";
   isAmbientMutedLocally = false;
+  activeReplyTarget = null;
+  peerLastSeenTs = 0;
+  peerLastSeenMsgId = "";
+  peerSeenAtMs = 0;
+  myLastAckedIncomingTs = 0;
+  renderReplyComposerBar();
   resetSharedMusicState();
   ambientAudio.update("NONE", false, false);
   closeAllRitualSheets();
@@ -2068,6 +2481,11 @@ function switchView(viewId) {
   document.querySelectorAll("#bottomNav .nav-tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.nav === viewId);
   });
+
+  if (viewId === "viewChat") {
+    resetUnreadTabBadge();
+    emitSeenForLatestIncomingIfVisible();
+  }
 }
 
 // ============================================================================
@@ -2105,6 +2523,8 @@ function initRelay() {
 
 function startLobbySearch() {
   ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
   stopActiveSession(false);
   showError(null);
 
@@ -2148,6 +2568,8 @@ function startLobbySearch() {
 
 function startReconnectMatch(rawCode, note) {
   ambientAudio.unlock();
+  notifSounds.unlock();
+  maybePromptNotificationPermissionOnce();
   const cleanCode = normalizeCode(rawCode);
   if (cleanCode.length !== 6) {
     showToast("Enter a 6-character Return Code");
@@ -2385,17 +2807,33 @@ async function enterRoom(room) {
   document.getElementById("roomCodeBadge").textContent = `#${room.reconnectCode}`;
   document.getElementById("messageInput").value = "";
   document.getElementById("piiWarningBox").classList.add("hidden");
+  clearReplyTarget();
   renderMiniGameBanner();
   renderChatMessages();
   updateChatHeaderStatus();
   switchView("viewChat");
   startChatClock();
+
+  triggerBrowserNotification({
+    title: "Connected with a stranger",
+    body: `Room #${room.reconnectCode} is live. Say hi!`,
+    tag: "talkstrangers-match",
+    isMatch: true,
+  });
 }
 
 async function handleDecryptedRoomPacket(pkt) {
   if (!activeRoom || pkt.senderId === prefs.anonId) return;
 
   if (pkt.type === "MSG") {
+    let replyTo = null;
+    if (pkt.replyTo && typeof pkt.replyTo === "object" && pkt.replyTo.text) {
+      replyTo = {
+        id: String(pkt.replyTo.id || ""),
+        text: String(pkt.replyTo.text || "").slice(0, 180),
+        senderId: String(pkt.replyTo.senderId || ""),
+      };
+    }
     const msg = {
       id: pkt.id || `msg_${Date.now()}_${randomHex(6)}`,
       roomId: activeRoom.id,
@@ -2404,6 +2842,7 @@ async function handleDecryptedRoomPacket(pkt) {
       text: String(pkt.text || ""),
       kind: pkt.kind || "TEXT",
       ts: Number(pkt.ts || Date.now()),
+      replyTo,
     };
     if (!msg.text) return;
     if (!activeMessages.some((m) => m.id === msg.id)) {
@@ -2419,6 +2858,32 @@ async function handleDecryptedRoomPacket(pkt) {
       updateChatHeaderStatus();
       await vault.saveMessage(activeRoom, msg, activeMessages.length, chatSeconds);
       refreshVaultCounts();
+
+      const notifTitle =
+        replyTo && replyTo.senderId === prefs.anonId
+          ? "Stranger replied to you"
+          : "Stranger";
+      triggerBrowserNotification({
+        title: notifTitle,
+        body: humanPreviewFor(msg.kind, msg.text),
+        tag: "talkstrangers-chat",
+        isMatch: false,
+      });
+
+      emitSeenForLatestIncomingIfVisible();
+    }
+  } else if (pkt.type === "MSG_SEEN") {
+    const incomingSeenTs = Number(pkt.seenUpToTs || 0);
+    const incomingMsgId = String(pkt.messageId || "");
+    if (incomingSeenTs > 0 || incomingMsgId) {
+      if (incomingSeenTs >= peerLastSeenTs) {
+        peerLastSeenTs = incomingSeenTs;
+      }
+      if (incomingMsgId) {
+        peerLastSeenMsgId = incomingMsgId;
+      }
+      peerSeenAtMs = Number(pkt.seenAt || Date.now());
+      renderChatMessages();
     }
   } else if (pkt.type === "TYPING") {
     isStrangerTyping = Boolean(pkt.typing);
@@ -3258,13 +3723,27 @@ function setMusicSearchError(msg) {
 
 async function sendChatMessage(overrideText = null, kind = "TEXT") {
   if (!activeRoom) return;
+  notifSounds.unlock();
   const input = document.getElementById("messageInput");
   const text = (overrideText !== null ? overrideText : input.value).trim();
   if (!text) return;
 
+  // Attach active reply quote when sending typed text or reaction
+  const attachedReply =
+    activeReplyTarget && (overrideText === null || kind === "REACTION")
+      ? {
+          id: activeReplyTarget.id,
+          text: activeReplyTarget.text,
+          senderId: activeReplyTarget.senderId,
+        }
+      : null;
+
   if (overrideText === null) {
     input.value = "";
     document.getElementById("piiWarningBox").classList.add("hidden");
+  }
+  if (attachedReply) {
+    clearReplyTarget();
   }
   lastTypingSent = false;
   clearTimeout(typingTimeout);
@@ -3277,22 +3756,29 @@ async function sendChatMessage(overrideText = null, kind = "TEXT") {
     text,
     kind,
     ts: Date.now(),
+    replyTo: attachedReply,
   };
 
-  const envelope = await encryptRoomPacket(activeRoom.roomKey, {
+  const wirePayload = {
     type: "MSG",
     id: msg.id,
     senderId: prefs.anonId,
     text: msg.text,
     kind: msg.kind,
     ts: msg.ts,
-  });
+  };
+  if (attachedReply) {
+    wirePayload.replyTo = attachedReply;
+  }
+
+  const envelope = await encryptRoomPacket(activeRoom.roomKey, wirePayload);
 
   if (!mqtt.publish(roomTopic(activeRoom.id), envelope)) {
     showToast("Reconnecting to live relay… try again in a moment");
     return;
   }
 
+  notifSounds.playOutgoingSent();
   activeMessages.push(msg);
   activeMessages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
   renderChatMessages();
@@ -3569,6 +4055,12 @@ function startChatClock() {
     updateChatHeaderStatus();
     if (sharedMusic.activeTrack && sharedMusic.hasJoinedListening) {
       updateNowPlayingSublineOnly();
+    }
+    if (peerSeenAtMs > 0 && chatSeconds % 30 === 0) {
+      const seenLabelEl = document.querySelector("#messagesList .ig-receipt.seen .ig-receipt-text");
+      if (seenLabelEl) {
+        seenLabelEl.textContent = formatInstagramSeenLabel(peerSeenAtMs);
+      }
     }
   }, 1000);
 }
@@ -4129,28 +4621,165 @@ function buildSharedTrackCardNode(rawJson, inLiveChat) {
   return card;
 }
 
-function buildMessageDomNode(msg, inLiveChat = true) {
+function createReplyIconButton(msg) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-reply-btn";
+  btn.setAttribute("aria-label", "Reply to message");
+  btn.title = "Reply";
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>`;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    setReplyTarget(msg);
+  };
+  return btn;
+}
+
+function attachSwipeAndDoubleTapReply(rowEl, msg) {
+  rowEl.ondblclick = (e) => {
+    if (e.target.closest("button, a")) return;
+    setReplyTarget(msg);
+  };
+
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+  let triggered = false;
+
+  rowEl.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      tracking = true;
+      triggered = false;
+    },
+    { passive: true }
+  );
+
+  rowEl.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!tracking || triggered || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx)) {
+        tracking = false;
+        rowEl.style.transform = "";
+        return;
+      }
+      const directional = msg.isMine ? -dx : dx;
+      if (directional > 10) {
+        const clamped = Math.min(48, directional * 0.65);
+        rowEl.style.transform = `translateX(${msg.isMine ? -clamped : clamped}px)`;
+        if (directional >= 52) {
+          triggered = true;
+          rowEl.style.transform = "";
+          if (navigator.vibrate) {
+            try {
+              navigator.vibrate(12);
+            } catch {}
+          }
+          setReplyTarget(msg);
+        }
+      }
+    },
+    { passive: true }
+  );
+
+  const resetSwipe = () => {
+    tracking = false;
+    rowEl.style.transform = "";
+  };
+  rowEl.addEventListener("touchend", resetSwipe, { passive: true });
+  rowEl.addEventListener("touchcancel", resetSwipe, { passive: true });
+}
+
+function buildReplyContextNode(msg, containerScope) {
+  if (!msg.replyTo || !msg.replyTo.text) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "msg-reply-context";
+
+  const caption = document.createElement("span");
+  caption.className = "msg-reply-caption";
+  const quotedMine =
+    msg.replyTo.senderId && prefs?.anonId
+      ? msg.replyTo.senderId === prefs.anonId
+      : false;
+
+  if (msg.isMine) {
+    caption.textContent = quotedMine ? "You replied to yourself" : "You replied to Stranger";
+  } else {
+    caption.textContent = quotedMine ? "Stranger replied to you" : "Stranger replied";
+  }
+
+  const pill = document.createElement("div");
+  pill.className = "msg-reply-pill";
+  pill.textContent = msg.replyTo.text;
+
+  wrap.append(caption, pill);
+  if (msg.replyTo.id) {
+    wrap.onclick = () => scrollToQuotedMessage(msg.replyTo.id, containerScope);
+  }
+  return wrap;
+}
+
+function buildInstagramReceiptNode(statusType) {
+  const rec = document.createElement("div");
+  rec.className = `ig-receipt ${statusType === "SEEN" ? "seen" : "sent"}`;
+  if (statusType === "SEEN") {
+    rec.innerHTML = `<svg class="ig-receipt-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+    const txt = document.createElement("span");
+    txt.className = "ig-receipt-text";
+    txt.textContent = formatInstagramSeenLabel(peerSeenAtMs);
+    rec.appendChild(txt);
+  } else {
+    const txt = document.createElement("span");
+    txt.className = "ig-receipt-text";
+    txt.textContent = "Sent";
+    rec.appendChild(txt);
+  }
+  return rec;
+}
+
+function buildMessageDomNode(msg, inLiveChat = true, receiptStatus = null, containerScope = null) {
+  let specialCard = null;
   if (msg.kind === "BLIND_CARD") {
-    const node = buildRevealedBlindCardNode(msg.text);
-    if (node) return node;
+    specialCard = buildRevealedBlindCardNode(msg.text);
   } else if (msg.kind === "TRUST_CAPSULE") {
-    const node = buildUnlockedCapsuleNode(msg.text);
-    if (node) return node;
+    specialCard = buildUnlockedCapsuleNode(msg.text);
   } else if (msg.kind === "NAPKIN_SKETCH") {
-    const node = buildPinnedNapkinNode(msg.text);
-    if (node) return node;
+    specialCard = buildPinnedNapkinNode(msg.text);
   } else if (msg.kind === "SHARED_TRACK") {
-    const node = buildSharedTrackCardNode(msg.text, inLiveChat);
-    if (node) return node;
+    specialCard = buildSharedTrackCardNode(msg.text, inLiveChat);
+  }
+
+  if (specialCard) {
+    if (msg.id) specialCard.dataset.msgId = msg.id;
+    return specialCard;
   }
 
   const row = document.createElement("div");
   row.className = `msg-row ${msg.isMine ? "mine" : "theirs"}`;
+  if (msg.id) row.dataset.msgId = msg.id;
+
+  const stack = document.createElement("div");
+  stack.className = "msg-stack";
+
+  const replyCtx = buildReplyContextNode(msg, containerScope);
+  if (replyCtx) {
+    stack.appendChild(replyCtx);
+  }
+
+  const bubbleWrap = document.createElement("div");
+  bubbleWrap.className = "msg-bubble-wrap";
+
   if (msg.kind === "REACTION") {
     const span = document.createElement("span");
     span.className = "msg-reaction";
     span.textContent = msg.text;
-    row.appendChild(span);
+    bubbleWrap.appendChild(span);
   } else if (msg.kind === "ICEBREAKER" || msg.kind === "GAME_PROMPT") {
     const quote = document.createElement("div");
     quote.className = "msg-quote";
@@ -4159,13 +4788,26 @@ function buildMessageDomNode(msg, inLiveChat = true) {
     const body = document.createElement("div");
     body.textContent = msg.text;
     quote.append(tag, body);
-    row.appendChild(quote);
+    bubbleWrap.appendChild(quote);
   } else {
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble";
     bubble.textContent = msg.text;
-    row.appendChild(bubble);
+    bubbleWrap.appendChild(bubble);
   }
+
+  if (inLiveChat && activeRoom) {
+    bubbleWrap.appendChild(createReplyIconButton(msg));
+    attachSwipeAndDoubleTapReply(row, msg);
+  }
+
+  stack.appendChild(bubbleWrap);
+
+  if (inLiveChat && msg.isMine && receiptStatus) {
+    stack.appendChild(buildInstagramReceiptNode(receiptStatus));
+  }
+
+  row.appendChild(stack);
   return row;
 }
 
@@ -4179,7 +4821,7 @@ function renderMessageNodes(container, messages, includeIntroBanner) {
     container.appendChild(sys);
   }
   for (const msg of messages) {
-    container.appendChild(buildMessageDomNode(msg, includeIntroBanner));
+    container.appendChild(buildMessageDomNode(msg, includeIntroBanner, null, container));
   }
 }
 
@@ -4190,8 +4832,25 @@ function renderChatMessages() {
   const sys = document.createElement("div");
   sys.className = "sys-note";
   sys.textContent =
-    "Connected anonymously. Tap + to listen to music together, play blind cards, sketch live, or tune soundscapes.";
+    "Connected anonymously. Swipe or tap ↩ on any message to reply, or tap + to listen to music together.";
   list.appendChild(sys);
+
+  // Compute Instagram-style Sent / Seen target message IDs for outgoing messages
+  let lastMineId = null;
+  let lastSeenMineId = null;
+  for (const m of activeMessages) {
+    if (!m.isMine) continue;
+    if (["BLIND_CARD", "TRUST_CAPSULE", "NAPKIN_SKETCH", "SHARED_TRACK"].includes(m.kind)) {
+      continue;
+    }
+    lastMineId = m.id;
+    const isSeen =
+      (peerLastSeenTs > 0 && Number(m.ts || 0) <= peerLastSeenTs) ||
+      (peerLastSeenMsgId && m.id === peerLastSeenMsgId);
+    if (isSeen) {
+      lastSeenMineId = m.id;
+    }
+  }
 
   // Merge live messages + unrevealed blind cards + locked trust capsules chronologically
   const timeline = [];
@@ -4212,7 +4871,15 @@ function renderChatMessages() {
 
   for (const item of timeline) {
     if (item.kind === "MSG") {
-      list.appendChild(buildMessageDomNode(item.data));
+      let receipt = null;
+      if (item.data.isMine && item.data.id) {
+        if (item.data.id === lastSeenMineId) {
+          receipt = "SEEN";
+        } else if (item.data.id === lastMineId) {
+          receipt = "SENT";
+        }
+      }
+      list.appendChild(buildMessageDomNode(item.data, true, receipt, list));
     } else if (item.kind === "PENDING_BC") {
       list.appendChild(buildPendingBlindCardNode(item.data));
     } else if (item.kind === "PENDING_CAP") {
@@ -4450,6 +5117,7 @@ function syncLobbyControls() {
   }
 
   renderLiveNapkinCanvas();
+  syncNotificationUiControls();
   if (activeRoom) renderChatMessages();
   if (activeVaultSession) openVaultDetail(activeVaultSession);
 }
@@ -4899,11 +5567,42 @@ document.getElementById("submitReconnectBtn").onclick = () => {
   startReconnectMatch(code, note);
 };
 
+// Notification & Sound controls + Reply cancel + Focus/Visibility Seen tracking
+document.getElementById("topbarNotifyBtn").onclick = () => toggleOrRequestNotifications();
+document.getElementById("chatNotifyBtn").onclick = () => toggleOrRequestNotifications();
+document.getElementById("settingsNotifBtn").onclick = () => toggleOrRequestNotifications();
+document.getElementById("settingsSoundBtn").onclick = () => toggleNotificationSoundsOnly();
+document.getElementById("cancelReplyBtn").onclick = () => clearReplyTarget();
+
+window.addEventListener("pointerdown", () => notifSounds.unlock(), { passive: true, once: true });
+window.addEventListener("keydown", () => notifSounds.unlock(), { passive: true, once: true });
+
+window.addEventListener("focus", () => {
+  resetUnreadTabBadge();
+  syncNotificationUiControls();
+  emitSeenForLatestIncomingIfVisible();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    resetUnreadTabBadge();
+    syncNotificationUiControls();
+    emitSeenForLatestIncomingIfVisible();
+  }
+});
+
 // Chat actions
 document.getElementById("composerForm").onsubmit = (e) => {
   e.preventDefault();
   sendChatMessage();
 };
+
+document.getElementById("messageInput").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && activeReplyTarget) {
+    e.preventDefault();
+    clearReplyTarget();
+  }
+});
 
 document.getElementById("toggleReactionsBtn").onclick = () => {
   document.getElementById("reactionStrip").classList.toggle("hidden");

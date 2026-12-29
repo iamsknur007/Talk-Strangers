@@ -18,6 +18,7 @@ import com.example.data.PiiDetector
 import com.example.data.PreferencesStore
 import com.example.data.RecentCode
 import com.example.data.Region
+import com.example.data.ReplyQuote
 import com.example.data.ReportReason
 import com.example.data.RevealedBlindCardPayload
 import com.example.data.RitualPayloadCodec
@@ -31,6 +32,7 @@ import com.example.data.UnlockedCapsulePayload
 import com.example.data.WallpaperId
 import com.example.data.YouTubeUrlParser
 import com.example.data.audio.AmbientSoundEngine
+import com.example.data.audio.ChatSoundEngine
 import com.example.data.audio.MusicDiscoveryRepository
 import com.example.data.audio.StreamAudioPlayer
 import com.example.data.relay.LiveRelayEngine
@@ -74,6 +76,8 @@ data class StrangersUiState(
     val myAnonId: String = "",
     val relayConnected: Boolean = false,
     val darkMode: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val isAppInForeground: Boolean = true,
     val region: Region = Region.BANGLADESH,
     val language: ChatLanguage = ChatLanguage.BOTH,
     val topic: ChatTopic = ChatTopic.ANY,
@@ -90,6 +94,10 @@ data class StrangersUiState(
     val activeRoomId: String? = null,
     val activeRoom: ChatRoom? = null,
     val messages: List<ChatMessage> = emptyList(),
+    val replyingTo: ChatMessage? = null,
+    val peerLastSeenTs: Long = 0L,
+    val peerLastSeenMessageId: String = "",
+    val peerSeenAtMillis: Long = 0L,
     val messageDraft: String = "",
     val piiWarning: String? = null,
     val chatSeconds: Long = 0L,
@@ -140,6 +148,7 @@ class StrangersViewModel(
     val uiState: StateFlow<StrangersUiState> = _uiState.asStateFlow()
 
     private val ambientEngine = AmbientSoundEngine()
+    private val chatSoundEngine = ChatSoundEngine()
     private val musicDiscovery = MusicDiscoveryRepository()
     private val streamAudioPlayer = StreamAudioPlayer(
         onTrackEnded = {
@@ -158,6 +167,7 @@ class StrangersViewModel(
     private val attemptedEmbedFallbacks = HashSet<String>()
     private var musicSessionOptedIn = false
     private var lastRemoteMusicSyncMs = 0L
+    private var lastAckedIncomingTs = 0L
 
     private var relayEngine: LiveRelayEngine? = null
     private var timerJob: Job? = null
@@ -203,6 +213,7 @@ class StrangersViewModel(
                 _uiState.update { state ->
                     state.copy(
                         darkMode = prefs.darkMode,
+                        soundEnabled = prefs.soundEnabled,
                         region = prefs.region,
                         language = prefs.language,
                         topic = prefs.topic,
@@ -230,6 +241,7 @@ class StrangersViewModel(
         musicSearchJob?.cancel()
         musicSessionOptedIn = false
         lastRemoteMusicSyncMs = 0L
+        lastAckedIncomingTs = 0L
         sentBlindReveals.clear()
         sentCapsuleOpens.clear()
         attemptedEmbedFallbacks.clear()
@@ -266,11 +278,15 @@ class StrangersViewModel(
     private fun handleRelayEvent(event: RelayEvent) {
         when (event) {
             is RelayEvent.Matched -> {
+                if (_uiState.value.soundEnabled) {
+                    chatSoundEngine.playMatchChime()
+                }
                 enterRoom(event.room)
             }
             is RelayEvent.MessageReceived -> {
                 val room = _uiState.value.activeRoom ?: return
                 if (event.message.roomId != room.id) return
+                val alreadyExists = _uiState.value.messages.any { it.id == event.message.id }
                 val updatedList = (_uiState.value.messages + event.message)
                     .distinctBy { it.id }
                     .sortedBy { it.createdAtMillis }
@@ -283,12 +299,26 @@ class StrangersViewModel(
                         peerSketchCursor = if (isPinnedSketch) null else it.peerSketchCursor
                     )
                 }
+                if (!alreadyExists && _uiState.value.soundEnabled) {
+                    chatSoundEngine.playIncomingChime()
+                }
+                markLatestIncomingSeenIfVisible()
                 viewModelScope.launch {
                     vaultRepository.saveEncryptedMessage(
                         room = room,
                         message = event.message,
                         totalMessageCount = updatedList.size,
                         durationSeconds = _uiState.value.chatSeconds
+                    )
+                }
+            }
+            is RelayEvent.PeerSeenReceived -> {
+                if (_uiState.value.activeRoom == null) return
+                _uiState.update { st ->
+                    st.copy(
+                        peerLastSeenTs = maxOf(st.peerLastSeenTs, event.seenUpToTs),
+                        peerLastSeenMessageId = event.messageId.ifBlank { st.peerLastSeenMessageId },
+                        peerSeenAtMillis = event.seenAtMs
                     )
                 }
             }
@@ -1446,6 +1476,54 @@ class StrangersViewModel(
         viewModelScope.launch { prefsStore.setDarkMode(nextDark) }
     }
 
+    fun toggleSoundEnabled() {
+        val nextSound = !_uiState.value.soundEnabled
+        _uiState.update {
+            it.copy(
+                soundEnabled = nextSound,
+                snackbarMessage = if (nextSound) "Notification sounds turned on" else "Notification sounds muted"
+            )
+        }
+        if (nextSound) {
+            chatSoundEngine.playOutgoingTick()
+        }
+        viewModelScope.launch { prefsStore.setSoundEnabled(nextSound) }
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        _uiState.update { it.copy(isAppInForeground = inForeground) }
+        if (inForeground) {
+            markLatestIncomingSeenIfVisible()
+        }
+    }
+
+    fun startReplyTo(message: ChatMessage) {
+        val kind = MessageKind.fromRaw(message.kind)
+        if (kind == MessageKind.SYSTEM) return
+        _uiState.update { it.copy(replyingTo = message) }
+    }
+
+    fun cancelReply() {
+        _uiState.update { it.copy(replyingTo = null) }
+    }
+
+    private fun markLatestIncomingSeenIfVisible() {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        if (state.activeRoom == null || state.destination != AppDestination.CHAT || !state.isAppInForeground) {
+            return
+        }
+        val latestIncoming = state.messages.lastOrNull { !it.isMine && it.senderId != state.myAnonId } ?: return
+        val ts = latestIncoming.createdAtMillis
+        if (ts <= lastAckedIncomingTs) return
+        lastAckedIncomingTs = ts
+        engine.sendMessageSeen(
+            messageId = latestIncoming.id,
+            seenUpToTs = ts,
+            seenAtMs = System.currentTimeMillis()
+        )
+    }
+
     fun selectRegion(region: Region) {
         _uiState.update { it.copy(region = region) }
         viewModelScope.launch { prefsStore.setRegion(region) }
@@ -1511,6 +1589,10 @@ class StrangersViewModel(
                 activeRoomId = null,
                 activeRoom = null,
                 messages = emptyList(),
+                replyingTo = null,
+                peerLastSeenTs = 0L,
+                peerLastSeenMessageId = "",
+                peerSeenAtMillis = 0L,
                 blindCards = emptyList(),
                 trustCapsules = emptyList(),
                 sketchStrokes = emptyList(),
@@ -1569,6 +1651,10 @@ class StrangersViewModel(
                 activeRoomId = null,
                 activeRoom = null,
                 messages = emptyList(),
+                replyingTo = null,
+                peerLastSeenTs = 0L,
+                peerLastSeenMessageId = "",
+                peerSeenAtMillis = 0L,
                 blindCards = emptyList(),
                 trustCapsules = emptyList(),
                 sketchStrokes = emptyList(),
@@ -1627,6 +1713,10 @@ class StrangersViewModel(
                 activeRoomId = room.id,
                 activeRoom = room,
                 messages = emptyList(),
+                replyingTo = null,
+                peerLastSeenTs = 0L,
+                peerLastSeenMessageId = "",
+                peerSeenAtMillis = 0L,
                 blindCards = emptyList(),
                 trustCapsules = emptyList(),
                 sketchStrokes = emptyList(),
@@ -1684,8 +1774,21 @@ class StrangersViewModel(
         val text = (overrideText ?: state.messageDraft).trim()
         if (text.isEmpty() || room.status != "ACTIVE") return
 
+        val attachedReply = if (overrideText == null) {
+            state.replyingTo?.let { target ->
+                val snippet = RitualPayloadCodec.humanPreviewFor(target.kind, target.text).trim().take(180)
+                if (snippet.isNotBlank()) {
+                    ReplyQuote(
+                        id = target.id,
+                        text = snippet,
+                        senderId = target.senderId
+                    )
+                } else null
+            }
+        } else null
+
         if (overrideText == null) {
-            _uiState.update { it.copy(messageDraft = "", piiWarning = null) }
+            _uiState.update { it.copy(messageDraft = "", piiWarning = null, replyingTo = null) }
         }
         lastTypingSent = false
         typingResetJob?.cancel()
@@ -1697,7 +1800,8 @@ class StrangersViewModel(
             isMine = true,
             text = text,
             kind = kind.name,
-            createdAtMillis = System.currentTimeMillis()
+            createdAtMillis = System.currentTimeMillis(),
+            replyTo = attachedReply
         )
 
         val sent = engine.sendEncryptedChatMessage(msg)
@@ -1708,7 +1812,11 @@ class StrangersViewModel(
             return
         }
 
-        val updatedList = (state.messages + msg)
+        if (state.soundEnabled && overrideText == null) {
+            chatSoundEngine.playOutgoingTick()
+        }
+
+        val updatedList = (_uiState.value.messages + msg)
             .distinctBy { it.id }
             .sortedBy { it.createdAtMillis }
         _uiState.update { it.copy(messages = updatedList) }
@@ -1834,6 +1942,10 @@ class StrangersViewModel(
                 destination = AppDestination.CHAT_ENDED,
                 activeRoom = null,
                 activeRoomId = null,
+                replyingTo = null,
+                peerLastSeenTs = 0L,
+                peerLastSeenMessageId = "",
+                peerSeenAtMillis = 0L,
                 blindCards = emptyList(),
                 trustCapsules = emptyList(),
                 sketchStrokes = emptyList(),
@@ -1936,6 +2048,7 @@ class StrangersViewModel(
     override fun onCleared() {
         super.onCleared()
         ambientEngine.release()
+        chatSoundEngine.release()
         streamAudioPlayer.release()
         musicSearchJob?.cancel()
         timerJob?.cancel()

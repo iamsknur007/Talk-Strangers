@@ -422,7 +422,45 @@ object RitualPayloadCodec {
             else -> text
         }
     }
+
+    private const val VAULT_REPLY_SENTINEL = "\u0000TS_REPLY\n"
+
+    fun encodeVaultBody(text: String, replyTo: ReplyQuote?): String {
+        if (replyTo == null || replyTo.text.isBlank()) return text
+        val header = JSONObject().apply {
+            put("id", replyTo.id)
+            put("text", replyTo.text.take(180))
+            put("senderId", replyTo.senderId)
+        }.toString()
+        return "$VAULT_REPLY_SENTINEL$header\n$text"
+    }
+
+    fun decodeVaultBody(raw: String): Pair<String, ReplyQuote?> {
+        if (!raw.startsWith(VAULT_REPLY_SENTINEL)) return raw to null
+        val rest = raw.removePrefix(VAULT_REPLY_SENTINEL)
+        val nl = rest.indexOf('\n')
+        if (nl <= 0) return rest to null
+        val headerStr = rest.substring(0, nl)
+        val bodyText = rest.substring(nl + 1)
+        val quote = runCatching {
+            val j = JSONObject(headerStr)
+            val qText = j.optString("text")
+            if (qText.isBlank()) null
+            else ReplyQuote(
+                id = j.optString("id"),
+                text = qText,
+                senderId = j.optString("senderId")
+            )
+        }.getOrNull()
+        return bodyText to quote
+    }
 }
+
+data class ReplyQuote(
+    val id: String = "",
+    val text: String = "",
+    val senderId: String = "",
+)
 
 data class ChatRoom(
     val id: String = "",
@@ -449,6 +487,7 @@ data class ChatMessage(
     val text: String = "",
     val kind: String = MessageKind.TEXT.name,
     val createdAtMillis: Long = System.currentTimeMillis(),
+    val replyTo: ReplyQuote? = null,
 )
 
 data class ReconnectRequest(

@@ -41,6 +41,7 @@ fun SettingsScreen(
     state: StrangersUiState,
     onBack: () -> Unit,
     onToggleTheme: () -> Unit,
+    onToggleSound: () -> Unit = {},
     onSelectWallpaper: (WallpaperId) -> Unit,
     onOpenVault: () -> Unit,
     onShredVault: () -> Unit,
@@ -71,14 +72,14 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Appearance, local storage, and anonymous session controls.",
+                text = "Appearance, notification chimes, local storage, and anonymous session controls.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(Modifier.height(22.dp))
 
-            // Appearance Group
+            // Appearance & Sound Group
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(14.dp),
@@ -109,6 +110,34 @@ fun SettingsScreen(
                             checked = state.darkMode,
                             onCheckedChange = { onToggleTheme() },
                             modifier = Modifier.testTag("settings_dark_mode_switch")
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Notification sounds",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (state.soundEnabled) "Soft acoustic chime on match & messages" else "Muted",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.soundEnabled,
+                            onCheckedChange = { onToggleSound() },
+                            modifier = Modifier.testTag("settings_sound_switch")
                         )
                     }
 
