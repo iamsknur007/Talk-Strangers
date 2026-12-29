@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=7")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=8")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=7${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=8${window.location.hash}`);
   }
 })();
 
@@ -1427,6 +1427,7 @@ async function openVaultView(initialRoomId = null) {
 
 function renderVaultList() {
   activeVaultSession = null;
+  document.getElementById("viewVault").classList.remove("detail-open");
   document.getElementById("vaultListHeader").classList.remove("hidden");
   document.getElementById("vaultDetailPane").classList.add("hidden");
 
@@ -1489,6 +1490,7 @@ function renderVaultList() {
 
 async function openVaultDetail(sess) {
   activeVaultSession = sess;
+  document.getElementById("viewVault").classList.add("detail-open");
   document.getElementById("vaultListHeader").classList.add("hidden");
   document.getElementById("vaultSessionsPane").classList.add("hidden");
   document.getElementById("vaultDetailPane").classList.remove("hidden");
@@ -1527,7 +1529,7 @@ function syncLobbyControls() {
 
   const badge = document.getElementById("totalChatsBadge");
   if (prefs.totalChats > 0) {
-    badge.textContent = `${prefs.totalChats} chats`;
+    badge.textContent = `${prefs.totalChats} ${prefs.totalChats === 1 ? "chat" : "chats"}`;
     badge.classList.remove("hidden");
   } else {
     badge.classList.add("hidden");
