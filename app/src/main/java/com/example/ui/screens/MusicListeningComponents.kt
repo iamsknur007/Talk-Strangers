@@ -102,6 +102,7 @@ import com.example.data.MusicSourceType
 import com.example.data.SharedMusicState
 import com.example.data.SharedTrack
 import com.example.data.StrangersContent
+import com.example.data.YouTubeUrlParser
 import com.example.ui.theme.EditorialSerifFamily
 import com.example.viewmodel.formatDuration
 import kotlinx.coroutines.delay
@@ -119,6 +120,7 @@ fun SharedNowPlayingBar(
     onYouTubeUserStateChange: (Boolean, Double) -> Unit,
     onYouTubeEmbedError: (Int) -> Unit,
     onYouTubeMetaResolved: (String, String, String) -> Unit,
+    onRetryPlayableYouTube: () -> Unit = {},
 ) {
     val track = musicState.activeTrack
     val uriHandler = LocalUriHandler.current
@@ -380,20 +382,20 @@ fun SharedNowPlayingBar(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Artist disabled in-app embedding for this video.",
+                            text = "Label blocked this upload from embeds.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = onRetryPlayableYouTube) {
+                            Text("Play audio version", color = MaterialTheme.colorScheme.primary)
+                        }
                         TextButton(
                             onClick = {
                                 runCatching { uriHandler.openUri(track.externalUrl) }
                             }
                         ) {
-                            Text("Open YouTube", color = MaterialTheme.colorScheme.primary)
-                        }
-                        TextButton(onClick = onOpenMusicDeck) {
-                            Text("Switch", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("YouTube", color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     }
                 }
@@ -849,12 +851,13 @@ fun SharedTrackCardView(
 @Composable
 fun SharedMusicDeckSheet(
     musicState: SharedMusicState,
+    youtubeSearchResults: List<SharedTrack>,
     radioResults: List<SharedTrack>,
     songPreviewResults: List<SharedTrack>,
     isLoadingMusicSearch: Boolean,
     musicSearchError: String?,
     onDismiss: () -> Unit,
-    onCueYouTubeUrl: (String) -> Unit,
+    onSearchOrCueYouTube: (String) -> Unit,
     onCueTrack: (SharedTrack) -> Unit,
     onSearchRadio: (String) -> Unit,
     onSearchSongPreviews: (String) -> Unit,
@@ -926,7 +929,7 @@ fun SharedMusicDeckSheet(
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Song Search") },
+                    text = { Text("Full Songs") },
                     modifier = Modifier.testTag("music_tab_previews")
                 )
             }
@@ -952,8 +955,11 @@ fun SharedMusicDeckSheet(
 
             when (selectedTab) {
                 0 -> {
+                    val isDirectYtLink = remember(youtubeUrlDraft) {
+                        YouTubeUrlParser.extractVideoId(youtubeUrlDraft) != null
+                    }
                     Text(
-                        text = "PASTE YOUTUBE OR YOUTUBE MUSIC LINK",
+                        text = "SEARCH FULL YOUTUBE SONGS OR PASTE A LINK",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -966,13 +972,13 @@ fun SharedMusicDeckSheet(
                         OutlinedTextField(
                             value = youtubeUrlDraft,
                             onValueChange = { youtubeUrlDraft = it },
-                            placeholder = { Text("https://youtu.be/... or youtube.com/watch?v=...") },
+                            placeholder = { Text("Search any song/artist or paste YouTube link…") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
-                                onGo = {
-                                    if (youtubeUrlDraft.isNotBlank()) onCueYouTubeUrl(youtubeUrlDraft)
+                                onSearch = {
+                                    if (youtubeUrlDraft.isNotBlank()) onSearchOrCueYouTube(youtubeUrlDraft)
                                 }
                             ),
                             modifier = Modifier
@@ -980,7 +986,7 @@ fun SharedMusicDeckSheet(
                                 .testTag("youtube_url_input")
                         )
                         Button(
-                            onClick = { onCueYouTubeUrl(youtubeUrlDraft) },
+                            onClick = { onSearchOrCueYouTube(youtubeUrlDraft) },
                             enabled = youtubeUrlDraft.isNotBlank() && !isLoadingMusicSearch,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -994,9 +1000,25 @@ fun SharedMusicDeckSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                             } else {
-                                Text("Play")
+                                Text(if (isDirectYtLink) "Play" else "Search")
                             }
                         }
+                    }
+
+                    if (youtubeSearchResults.isNotEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = "FULL-LENGTH YOUTUBE RESULTS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TrackDeckList(
+                            tracks = youtubeSearchResults,
+                            activeTrackId = musicState.activeTrack?.trackId,
+                            activeMediaRef = musicState.activeTrack?.mediaRef,
+                            onSelect = onCueTrack
+                        )
                     }
 
                     Spacer(Modifier.height(18.dp))
@@ -1095,7 +1117,7 @@ fun SharedMusicDeckSheet(
                         OutlinedTextField(
                             value = songQuery,
                             onValueChange = { songQuery = it },
-                            placeholder = { Text("Search song or artist (30s preview)…") },
+                            placeholder = { Text("Search full-length songs, remixes, artists…") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -1119,7 +1141,7 @@ fun SharedMusicDeckSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                             } else {
-                                Icon(Icons.Outlined.Search, contentDescription = "Search songs")
+                                Icon(Icons.Outlined.Search, contentDescription = "Search full songs")
                             }
                         }
                     }
@@ -1145,13 +1167,13 @@ fun SharedMusicDeckSheet(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = "Search any Bangla, Hindi, or English song",
+                                    text = "Stream complete full-length audio tracks",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Plays instant 30-second official previews in sync across both devices — zero login needed.",
+                                    text = "Plays full multi-minute indie, electronic & global tracks in sync across both devices — zero 30s clips, zero login.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

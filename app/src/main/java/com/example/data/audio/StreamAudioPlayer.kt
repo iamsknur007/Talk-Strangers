@@ -117,8 +117,13 @@ class StreamAudioPlayer(
         if (track.sourceType == MusicSourceType.PREVIEW) {
             val currentSec = runCatching { mp.currentPosition / 1000.0 }.getOrDefault(0.0)
             if (abs(currentSec - targetPositionSec) > 2.5) {
-                val durMs = runCatching { mp.duration }.getOrDefault(30000)
-                val clampedMs = (targetPositionSec * 1000.0).toInt().coerceIn(0, (durMs - 400).coerceAtLeast(0))
+                val durMs = runCatching { mp.duration }.getOrDefault(0)
+                val targetMs = (targetPositionSec * 1000.0).toInt().coerceAtLeast(0)
+                val clampedMs = if (durMs > 1000) {
+                    targetMs.coerceIn(0, (durMs - 400).coerceAtLeast(0))
+                } else {
+                    targetMs
+                }
                 runCatching { mp.seekTo(clampedMs) }
             }
         }

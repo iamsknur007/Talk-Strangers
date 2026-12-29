@@ -29,6 +29,7 @@ import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
 import com.example.data.UnlockedCapsulePayload
 import com.example.data.WallpaperId
+import com.example.data.YouTubeUrlParser
 import com.example.data.audio.AmbientSoundEngine
 import com.example.data.audio.MusicDiscoveryRepository
 import com.example.data.audio.StreamAudioPlayer
@@ -103,9 +104,10 @@ data class StrangersUiState(
     val activeAmbientSound: AmbientSound = AmbientSound.NONE,
     val ambientChangedByPeer: Boolean = false,
     val isAmbientMutedLocally: Boolean = false,
-    // Shared Listening Room (Free YouTube, Live Radio & Song Previews)
+    // Shared Listening Room (Free Full-Length YouTube, Live Radio & Full Audio Tracks)
     val sharedMusic: SharedMusicState = SharedMusicState(),
     val showMusicDeckSheet: Boolean = false,
+    val youtubeSearchResults: List<SharedTrack> = emptyList(),
     val radioSearchResults: List<SharedTrack> = emptyList(),
     val songPreviewResults: List<SharedTrack> = emptyList(),
     val isMusicSearching: Boolean = false,
@@ -153,6 +155,7 @@ class StrangersViewModel(
     )
     private val sentBlindReveals = HashSet<String>()
     private val sentCapsuleOpens = HashSet<String>()
+    private val attemptedEmbedFallbacks = HashSet<String>()
     private var musicSessionOptedIn = false
     private var lastRemoteMusicSyncMs = 0L
 
@@ -229,6 +232,7 @@ class StrangersViewModel(
         lastRemoteMusicSyncMs = 0L
         sentBlindReveals.clear()
         sentCapsuleOpens.clear()
+        attemptedEmbedFallbacks.clear()
     }
 
     private fun refreshAudioEngines() {
@@ -975,6 +979,29 @@ class StrangersViewModel(
         }
     }
 
+    fun searchOrCueYouTube(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+        if (YouTubeUrlParser.extractVideoId(trimmed) != null) {
+            cueYouTubeUrl(trimmed)
+            return
+        }
+        musicSearchJob?.cancel()
+        _uiState.update { it.copy(isMusicSearching = true, musicSearchError = null) }
+        musicSearchJob = viewModelScope.launch {
+            val results = musicDiscovery.searchYouTubeSongs(trimmed)
+            _uiState.update {
+                it.copy(
+                    isMusicSearching = false,
+                    youtubeSearchResults = results,
+                    musicSearchError = if (results.isEmpty())
+                        "Couldn't reach YouTube search right now — paste any YouTube link or try Full Songs"
+                    else null
+                )
+            }
+        }
+    }
+
     fun cueYouTubeUrl(rawUrl: String) {
         if (_uiState.value.activeRoom == null) return
         musicSearchJob?.cancel()
@@ -985,7 +1012,7 @@ class StrangersViewModel(
                 _uiState.update {
                     it.copy(
                         isMusicSearching = false,
-                        musicSearchError = "Paste a valid YouTube or YouTube Music link (e.g. youtu.be/... or youtube.com/watch?v=...)"
+                        musicSearchError = "Enter a song name to search or paste a valid YouTube link"
                     )
                 }
             } else {
@@ -1016,12 +1043,14 @@ class StrangersViewModel(
         musicSearchJob?.cancel()
         _uiState.update { it.copy(isMusicSearching = true, musicSearchError = null) }
         musicSearchJob = viewModelScope.launch {
-            val results = musicDiscovery.searchSongPreviews(trimmed)
+            val results = musicDiscovery.searchFullAudioTracks(trimmed)
             _uiState.update {
                 it.copy(
                     isMusicSearching = false,
                     songPreviewResults = results,
-                    musicSearchError = if (results.isEmpty()) "No free song previews found for \"$trimmed\"" else null
+                    musicSearchError = if (results.isEmpty())
+                        "No full-length audio streams matched \"$trimmed\" — search any song in the YouTube tab!"
+                    else null
                 )
             }
         }
@@ -1211,6 +1240,82 @@ class StrangersViewModel(
     }
 
     fun onYouTubeEmbedError(errorCode: Int) {
+        val cur = _uiState.value.sharedMusic
+        val blockedTrack = cur.activeTrack
+        if (blockedTrack == null || blockedTrack.sourceType != MusicSourceType.YOUTUBE) return
+
+        val isRestriction = errorCode == 101 || errorCode == 150
+        val shouldAutoHeal = isRestriction &&
+            (cur.initiatedByMe || !cur.peerListening) &&
+            attemptedEmbedFallbacks.add(blockedTrack.mediaRef)
+
+        if (shouldAutoHeal) {
+            viewModelScope.launch {
+                val alt = musicDiscovery.findPlayableYouTubeAlternative(blockedTrack)
+                if (alt != null && _uiState.value.sharedMusic.activeTrack?.mediaRef == blockedTrack.mediaRef) {
+                    swapToPlayableYouTubeTrack(alt)
+                } else {
+                    markYouTubeEmbedBlocked(errorCode)
+                }
+            }
+            return
+        }
+
+        markYouTubeEmbedBlocked(errorCode)
+    }
+
+    fun retryPlayableYouTubeVersion() {
+        val blockedTrack = _uiState.value.sharedMusic.activeTrack ?: return
+        if (blockedTrack.sourceType != MusicSourceType.YOUTUBE) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(snackbarMessage = "Finding embed-ready full audio version…") }
+            val alt = musicDiscovery.findPlayableYouTubeAlternative(blockedTrack)
+            if (alt != null) {
+                attemptedEmbedFallbacks.add(alt.mediaRef)
+                swapToPlayableYouTubeTrack(alt)
+            } else {
+                _uiState.update {
+                    it.copy(snackbarMessage = "No alternate embed found — search another version in YouTube deck")
+                }
+                openMusicDeckSheet()
+            }
+        }
+    }
+
+    private fun swapToPlayableYouTubeTrack(playable: SharedTrack) {
+        val engine = relayEngine ?: return
+        if (_uiState.value.activeRoom == null) return
+        val freshTrack = playable.copy(trackId = CodeGenerator.trackId())
+        val now = System.currentTimeMillis()
+        musicSessionOptedIn = true
+
+        engine.sendMusicSync(
+            action = MusicSyncAction.CUE,
+            track = freshTrack,
+            isPlaying = true,
+            positionSec = 0.0,
+            updatedAtMs = now
+        )
+        engine.sendMusicJoin(true)
+
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    activeTrack = freshTrack,
+                    isPlaying = true,
+                    anchorPositionSec = 0.0,
+                    anchorEpochMs = now,
+                    hasJoinedListening = true,
+                    embedErrorCode = null,
+                    commandNonce = st.sharedMusic.commandNonce + 1L
+                ),
+                snackbarMessage = "Switched to playable full-song audio version"
+            )
+        }
+        refreshAudioEngines()
+    }
+
+    private fun markYouTubeEmbedBlocked(errorCode: Int) {
         _uiState.update { st ->
             if (st.sharedMusic.activeTrack?.sourceType != MusicSourceType.YOUTUBE) st
             else st.copy(

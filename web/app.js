@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=10")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=11")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=10${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=11${window.location.hash}`);
   }
 })();
 
@@ -405,7 +405,18 @@ function resolveTrackExternalUrl(track) {
 function sourceShortLabel(sourceType) {
   if (sourceType === "YOUTUBE") return "YouTube";
   if (sourceType === "RADIO") return "Live Radio";
-  return "30s Preview";
+  return "Full Track";
+}
+
+function formatTrackSecLabel(totalSec) {
+  const safe = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 // ============================================================================
@@ -844,7 +855,11 @@ class WebMusicController {
           "loadedmetadata",
           () => {
             try {
-              if (startAt < (this.audio.duration || 30)) {
+              const dur =
+                Number.isFinite(this.audio.duration) && this.audio.duration > 0
+                  ? this.audio.duration
+                  : Infinity;
+              if (startAt < dur) {
                 this.audio.currentTime = startAt;
               }
             } catch {}
@@ -1005,70 +1020,293 @@ async function searchRadioStationsWeb(rawQuery) {
   throw new Error("Radio directory temporarily unreachable");
 }
 
-function searchSongPreviewsJsonp(rawQuery) {
+const PIPED_CORS_MIRRORS = [
+  "https://pipedapi.kavin.rocks",
+  "https://pipedapi.adminforge.de",
+  "https://api.piped.private.coffee",
+  "https://pipedapi.leptons.xyz",
+  "https://pipedapi.ducks.party",
+  "https://pipedapi.drgns.space",
+];
+
+const INVIDIOUS_CORS_MIRRORS = [
+  "https://inv.nadeko.net",
+  "https://yewtu.be",
+  "https://invidious.nerdvpn.de",
+];
+
+function parsePipedSearchPayload(payload) {
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const results = [];
+  const seen = new Set();
+  for (const item of items) {
+    const type = String(item?.type || "stream");
+    if (type && type !== "stream") continue;
+    if (item?.isShort === true) continue;
+    const rawUrl = String(item?.url || "");
+    const videoId =
+      extractYouTubeVideoId(`https://www.youtube.com${rawUrl}`) || extractYouTubeVideoId(rawUrl);
+    if (!videoId || seen.has(videoId)) continue;
+    const dur = Number(item?.duration || 0);
+    if (dur > 0 && dur <= 45) continue;
+    const title = String(item?.title || "").trim();
+    if (!title) continue;
+    seen.add(videoId);
+    const uploader = String(item?.uploaderName || "YouTube").trim() || "YouTube";
+    const durText = dur > 0 ? formatTrackSecLabel(dur) : "LIVE";
+    const rawThumb = String(item?.thumbnail || "").trim();
+    const thumb = /^https:\/\//i.test(rawThumb)
+      ? rawThumb
+      : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    results.push({
+      trackId: `trk_${Date.now()}_${randomHex(5)}`,
+      sourceType: "YOUTUBE",
+      title: title.slice(0, 150),
+      artist: `${uploader} · ${durText}`.slice(0, 110),
+      mediaRef: videoId,
+      thumbnailUrl: thumb,
+    });
+    if (results.length >= 16) break;
+  }
+  return results;
+}
+
+function parseInvidiousSearchPayload(payload) {
+  const items = Array.isArray(payload) ? payload : [];
+  const results = [];
+  const seen = new Set();
+  for (const item of items) {
+    const videoId = extractYouTubeVideoId(item?.videoId);
+    if (!videoId || seen.has(videoId)) continue;
+    const dur = Number(item?.lengthSeconds || 0);
+    if (dur > 0 && dur <= 45) continue;
+    const title = String(item?.title || "").trim();
+    if (!title) continue;
+    seen.add(videoId);
+    const author = String(item?.author || "YouTube").trim() || "YouTube";
+    const durText = dur > 0 ? formatTrackSecLabel(dur) : "LIVE";
+    results.push({
+      trackId: `trk_${Date.now()}_${randomHex(5)}`,
+      sourceType: "YOUTUBE",
+      title: title.slice(0, 150),
+      artist: `${author} · ${durText}`.slice(0, 110),
+      mediaRef: videoId,
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    });
+    if (results.length >= 16) break;
+  }
+  return results;
+}
+
+async function searchYouTubeSongsWeb(rawQuery) {
   const q = String(rawQuery || "").trim();
-  if (!q) return Promise.resolve([]);
+  if (!q) return [];
+  if (extractYouTubeVideoId(q)) {
+    const single = await resolveYouTubeTrackWeb(q);
+    return single ? [single] : [];
+  }
 
-  return new Promise((resolve, reject) => {
-    const cbName = `__tsItunesCb_${Date.now()}_${randomHex(6)}`;
-    const script = document.createElement("script");
-    let settled = false;
+  const encoded = encodeURIComponent(q);
 
-    const cleanup = () => {
-      try {
-        delete window[cbName];
-      } catch {
-        window[cbName] = undefined;
+  // Wave 1: Race top 3 CORS-enabled Piped mirrors in parallel for fast response, then sequential failover
+  const firstWave = PIPED_CORS_MIRRORS.slice(0, 3).map(async (host) => {
+    const data = await fetchJsonWithTimeout(`${host}/search?q=${encoded}&filter=videos`, 4500);
+    const parsed = parsePipedSearchPayload(data);
+    if (parsed.length === 0) throw new Error("Empty Piped result");
+    return parsed;
+  });
+  try {
+    return await Promise.any(firstWave);
+  } catch {
+    // continue to remaining Piped mirrors
+  }
+
+  for (const host of PIPED_CORS_MIRRORS.slice(3)) {
+    try {
+      const data = await fetchJsonWithTimeout(`${host}/search?q=${encoded}&filter=videos`, 4500);
+      const parsed = parsePipedSearchPayload(data);
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // try next mirror
+    }
+  }
+
+  // Wave 2: Invidious CORS mirrors + live instance directory failover
+  const invHosts = [...INVIDIOUS_CORS_MIRRORS];
+  try {
+    const directory = await fetchJsonWithTimeout(
+      "https://api.invidious.io/instances.json?sort_by=health",
+      3800
+    );
+    if (Array.isArray(directory)) {
+      for (const entry of directory) {
+        const meta = entry?.[1];
+        if (
+          meta?.type === "https" &&
+          meta?.api === true &&
+          meta?.cors === true &&
+          typeof meta?.uri === "string" &&
+          /^https:\/\//i.test(meta.uri)
+        ) {
+          const cleanUri = meta.uri.replace(/\/+$/, "");
+          if (!invHosts.includes(cleanUri)) invHosts.push(cleanUri);
+          if (invHosts.length >= 7) break;
+        }
       }
-      script.remove();
-    };
+    }
+  } catch {
+    // ignore directory lookup failure
+  }
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error("Song search timed out"));
-    }, 6500);
+  for (const host of invHosts) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `${host}/api/v1/search?q=${encoded}&type=video`,
+        4500
+      );
+      const parsed = parseInvidiousSearchPayload(data);
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // try next mirror
+    }
+  }
 
-    window[cbName] = (payload) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanup();
-      const items = Array.isArray(payload?.results) ? payload.results : [];
+  throw new Error(
+    "YouTube search mirrors are busy — paste any YouTube link directly or try Full Songs!"
+  );
+}
+
+async function findPlayableYouTubeAlternativeWeb(blockedTrack) {
+  if (!blockedTrack || blockedTrack.sourceType !== "YOUTUBE") return null;
+  const cleanTitle = String(blockedTrack.title || "")
+    .replace(/\s*\(Official.*?\)|\s*\[Official.*?\]/gi, "")
+    .trim();
+  if (!cleanTitle || cleanTitle === "YouTube Music Session") return null;
+
+  const cleanArtist = String(blockedTrack.artist || "")
+    .replace(/\s*-\s*Topic$/i, "")
+    .split("·")[0]
+    .trim();
+  const useArtist = cleanArtist && cleanArtist.toLowerCase() !== "youtube" ? cleanArtist : "";
+  const queries = useArtist
+    ? [`${cleanTitle} ${useArtist} lyrics`, `${cleanTitle} ${useArtist} full song`]
+    : [`${cleanTitle} lyrics`, `${cleanTitle} full song`];
+
+  for (const q of queries) {
+    try {
+      const candidates = await searchYouTubeSongsWeb(q);
+      const match = candidates.find(
+        (c) => c.mediaRef !== blockedTrack.mediaRef && !/-\s*Topic/i.test(c.artist || "")
+      );
+      if (match) return match;
+    } catch {
+      // try next query
+    }
+  }
+  return null;
+}
+
+async function fetchAudiusFullTracksWeb(encodedQuery) {
+  const hosts = ["https://api.audius.co"];
+  try {
+    const dir = await fetchJsonWithTimeout("https://api.audius.co", 3500);
+    if (Array.isArray(dir?.data)) {
+      for (const h of dir.data) {
+        const clean = String(h || "").trim().replace(/\/+$/, "");
+        if (/^https:\/\//i.test(clean) && !hosts.includes(clean)) {
+          hosts.push(clean);
+          if (hosts.length >= 3) break;
+        }
+      }
+    }
+  } catch {
+    // keep primary api.audius.co gateway
+  }
+
+  for (const host of hosts) {
+    try {
+      const payload = await fetchJsonWithTimeout(
+        `${host}/v1/tracks/search?query=${encodedQuery}&limit=16&app_name=TalkStranges`,
+        5500
+      );
+      const items = Array.isArray(payload?.data) ? payload.data : [];
       const tracks = [];
       for (const item of items) {
-        const previewUrl = String(item?.previewUrl || "").trim();
-        const title = String(item?.trackName || "").trim();
-        if (!/^https:\/\//i.test(previewUrl) || !title) continue;
-        const artist = String(item?.artistName || "Unknown Artist").trim();
-        const art = String(item?.artworkUrl100 || "").trim();
+        if (item?.is_streamable === false) continue;
+        const id = String(item?.id || "").trim();
+        const title = String(item?.title || "").trim();
+        const dur = Number(item?.duration || 0);
+        if (!id || !title || dur < 45) continue;
+        const artist = String(item?.user?.name || "Independent Artist").trim() || "Artist";
+        const art = String(item?.artwork?.["480x480"] || item?.artwork?.["150x150"] || "").trim();
+        const streamUrl = `${host}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=TalkStranges`;
         tracks.push({
-          trackId: `trk_${item?.trackId || randomHex(6)}`,
+          trackId: `trk_aud_${id}_${randomHex(4)}`,
           sourceType: "PREVIEW",
           title: title.slice(0, 140),
-          artist: `${artist} · 30s Preview`.slice(0, 110),
-          mediaRef: previewUrl,
+          artist: `${artist} · ${formatTrackSecLabel(dur)} · Full Track`.slice(0, 110),
+          mediaRef: streamUrl,
           thumbnailUrl: /^https:\/\//i.test(art) ? art : "",
         });
       }
-      resolve(tracks);
-    };
+      if (tracks.length > 0) return tracks;
+    } catch {
+      // failover to next Audius discovery host
+    }
+  }
+  return [];
+}
 
-    script.onerror = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanup();
-      reject(new Error("Song preview directory unreachable"));
-    };
+async function fetchHearthisFullTracksWeb(encodedQuery) {
+  try {
+    const payload = await fetchJsonWithTimeout(
+      `https://api-v2.hearthis.at/search/?t=${encodedQuery}&page=1&count=14`,
+      5500
+    );
+    const items = Array.isArray(payload) ? payload : [];
+    const tracks = [];
+    for (const item of items) {
+      const streamUrl = String(item?.stream_url || "").trim();
+      const title = String(item?.title || "").trim();
+      const dur = Number(item?.duration || 0);
+      if (!/^https:\/\//i.test(streamUrl) || !title || dur < 45) continue;
+      const artist = String(item?.user?.username || "Artist").trim() || "Artist";
+      const art = String(item?.artwork_url || item?.thumb || "").trim();
+      tracks.push({
+        trackId: `trk_ht_${item?.id || randomHex(5)}`,
+        sourceType: "PREVIEW",
+        title: title.slice(0, 140),
+        artist: `${artist} · ${formatTrackSecLabel(dur)} · Full Track`.slice(0, 110),
+        mediaRef: streamUrl,
+        thumbnailUrl: /^https:\/\//i.test(art) ? art : "",
+      });
+    }
+    return tracks;
+  } catch {
+    return [];
+  }
+}
 
-    script.src = `https://itunes.apple.com/search?term=${encodeURIComponent(
-      q
-    )}&media=music&entity=song&limit=18&callback=${cbName}`;
-    script.async = true;
-    document.head.appendChild(script);
-  });
+async function searchFullAudioTracksWeb(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return [];
+  const encoded = encodeURIComponent(q);
+
+  const [audiusTracks, hearthisTracks] = await Promise.all([
+    fetchAudiusFullTracksWeb(encoded),
+    fetchHearthisFullTracksWeb(encoded),
+  ]);
+
+  const combined = [];
+  const seen = new Set();
+  for (const tr of [...audiusTracks, ...hearthisTracks]) {
+    if (!seen.has(tr.mediaRef)) {
+      seen.add(tr.mediaRef);
+      combined.push(tr);
+    }
+    if (combined.length >= 20) break;
+  }
+  return combined;
 }
 
 // ============================================================================
@@ -1618,13 +1856,34 @@ let sharedMusic = {
 
 let activeMusicDeckTab = "youtube";
 let selectedRadioQuickTag = "";
+let ytResultsCache = [];
 let radioResultsCache = CURATED_RADIO_STATIONS;
 let songResultsCache = [];
 let isMusicSearching = false;
+const attemptedWebEmbedFallbacks = new Set();
 
 const musicController = new WebMusicController({
   onUserYtStateChange: (playing, posSec) => handleLocalYouTubeStateChange(playing, posSec),
-  onYtEmbedError: (code) => {
+  onYtEmbedError: async (code) => {
+    const blocked = sharedMusic.activeTrack;
+    if (!blocked || blocked.sourceType !== "YOUTUBE") return;
+    const isRestriction = code === 101 || code === 150;
+    const canAutoHeal =
+      isRestriction &&
+      (sharedMusic.initiatedByMe || !sharedMusic.peerListening) &&
+      !attemptedWebEmbedFallbacks.has(blocked.mediaRef);
+
+    if (canAutoHeal) {
+      attemptedWebEmbedFallbacks.add(blocked.mediaRef);
+      const alt = await findPlayableYouTubeAlternativeWeb(blocked);
+      if (alt && sharedMusic.activeTrack?.mediaRef === blocked.mediaRef) {
+        attemptedWebEmbedFallbacks.add(alt.mediaRef);
+        await cueSharedTrack(alt, false);
+        showToast("Switched to playable full-song audio version");
+        return;
+      }
+    }
+
     sharedMusic.embedErrorCode = code;
     sharedMusic.isPlaying = false;
     refreshAmbientDucking();
@@ -1709,6 +1968,7 @@ function resetSharedMusicState() {
     isExpanded: false,
     embedErrorCode: null,
   };
+  attemptedWebEmbedFallbacks.clear();
 }
 
 function resetRitualsMemory() {
@@ -3362,7 +3622,7 @@ function syncMusicTrayIndicators() {
   const isActive = Boolean(track);
   dot.classList.toggle("hidden", !isActive);
   if (!track) {
-    sub.textContent = "Listen to YouTube, 24/7 radio, or song previews together free";
+    sub.textContent = "Listen to full YouTube songs, 24/7 radio & full tracks together free";
     act.textContent = "Play";
   } else if (!sharedMusic.hasJoinedListening) {
     sub.textContent = `Stranger queued: ${track.title}`;
@@ -4388,14 +4648,34 @@ function renderMusicDeckModal() {
     .getElementById("musicTabSongs")
     .classList.toggle("hidden", activeMusicDeckTab !== "songs");
 
-  // Tab 1: YouTube curated mixes
+  // Tab 1: YouTube search results + curated mixes
+  const ytResultsWrap = document.getElementById("ytSearchResultsWrap");
+  const ytResultsList = document.getElementById("ytSearchResultsList");
+  if (ytResultsWrap && ytResultsList) {
+    const showYtSearchBox =
+      activeMusicDeckTab === "youtube" && (isMusicSearching || ytResultsCache.length > 0);
+    ytResultsWrap.classList.toggle("hidden", !showYtSearchBox);
+    if (showYtSearchBox) {
+      renderTrackListContainer(
+        ytResultsList,
+        ytResultsCache,
+        "No YouTube results",
+        "Try another song title or paste a YouTube link",
+        "Play"
+      );
+    }
+  }
+
+  const prevSearching = isMusicSearching;
+  isMusicSearching = false;
   renderTrackListContainer(
     document.getElementById("curatedYtList"),
     CURATED_YOUTUBE_MIXES,
     "No mixes",
-    "Paste any YouTube URL above",
+    "Search any YouTube song or paste a URL above",
     "Cue"
   );
+  isMusicSearching = prevSearching;
 
   // Tab 2: Live Radio quick tags + station results
   const tagStrip = document.getElementById("radioQuickTags");
@@ -4420,14 +4700,47 @@ function renderMusicDeckModal() {
     "Tune"
   );
 
-  // Tab 3: Song Previews
+  // Tab 3: Full-Length Direct Audio Songs
   renderTrackListContainer(
     document.getElementById("songResultsList"),
     songResultsCache,
-    "Search any song or artist",
-    "Streams official 30-second previews together with zero signup",
+    "Stream complete full-length tracks",
+    "Search full multi-minute indie, electronic & global songs — zero 30s limits, zero signup",
     "Play"
   );
+}
+
+async function runYouTubeSongSearch(query) {
+  const q = String(query || "").trim();
+  if (!q) return;
+  setMusicSearchError(null);
+  isMusicSearching = true;
+  renderMusicDeckModal();
+  try {
+    ytResultsCache = await searchYouTubeSongsWeb(q);
+  } catch (err) {
+    setMusicSearchError(
+      err?.message || "YouTube search unavailable right now — paste a direct YouTube link or try Full Songs."
+    );
+  } finally {
+    isMusicSearching = false;
+    renderMusicDeckModal();
+  }
+}
+
+async function retryPlayableYouTubeVersionWeb() {
+  const blocked = sharedMusic.activeTrack;
+  if (!blocked || blocked.sourceType !== "YOUTUBE") return;
+  showToast("Finding embed-ready full audio version…");
+  const alt = await findPlayableYouTubeAlternativeWeb(blocked);
+  if (alt) {
+    attemptedWebEmbedFallbacks.add(alt.mediaRef);
+    await cueSharedTrack(alt, false);
+    showToast("Switched to playable full-song audio version");
+  } else {
+    showToast("Search another upload in the YouTube deck");
+    openMusicDeckModal("youtube");
+  }
 }
 
 async function runRadioDirectorySearch(query) {
@@ -4455,9 +4768,14 @@ async function runSongPreviewSearch(query) {
   isMusicSearching = true;
   renderMusicDeckModal();
   try {
-    songResultsCache = await searchSongPreviewsJsonp(q);
+    songResultsCache = await searchFullAudioTracksWeb(q);
+    if (songResultsCache.length === 0) {
+      setMusicSearchError(
+        `No direct audio streams matched "${q}" — search "${q}" in the YouTube tab for the full video song!`
+      );
+    }
   } catch (err) {
-    setMusicSearchError(err?.message || "Song preview search unavailable right now.");
+    setMusicSearchError(err?.message || "Full-track search unavailable right now — try the YouTube tab.");
   } finally {
     isMusicSearching = false;
     renderMusicDeckModal();
@@ -4774,27 +5092,47 @@ document.querySelectorAll("#musicDeckTabs .seg-btn").forEach((btn) => {
   };
 });
 
+document.getElementById("ytUrlInput").oninput = (e) => {
+  const val = String(e.target.value || "").trim();
+  const btn = document.getElementById("cueYtUrlBtn");
+  if (btn && !btn.disabled) {
+    btn.textContent = extractYouTubeVideoId(val) ? "Play" : "Search";
+  }
+};
+
 document.getElementById("ytUrlForm").onsubmit = async (e) => {
   e.preventDefault();
   const input = document.getElementById("ytUrlInput");
   const raw = input.value.trim();
-  if (!extractYouTubeVideoId(raw)) {
-    setMusicSearchError("Paste a valid YouTube or YouTube Music link (e.g. youtu.be/… or youtube.com/watch?v=…)");
+  if (!raw) {
+    setMusicSearchError("Search any song/artist name or paste a YouTube link");
     return;
   }
   setMusicSearchError(null);
   const submitBtn = document.getElementById("cueYtUrlBtn");
-  submitBtn.disabled = true;
-  submitBtn.textContent = "Loading…";
-  try {
-    const track = await resolveYouTubeTrackWeb(raw);
-    if (track) {
-      input.value = "";
-      await cueSharedTrack(track, true);
+  if (extractYouTubeVideoId(raw)) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Loading…";
+    try {
+      const track = await resolveYouTubeTrackWeb(raw);
+      if (track) {
+        input.value = "";
+        await cueSharedTrack(track, true);
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Search";
     }
+    return;
+  }
+
+  submitBtn.disabled = true;
+  submitBtn.textContent = "Finding…";
+  try {
+    await runYouTubeSongSearch(raw);
   } finally {
     submitBtn.disabled = false;
-    submitBtn.textContent = "Play";
+    submitBtn.textContent = extractYouTubeVideoId(input.value.trim()) ? "Play" : "Search";
   }
 };
 
@@ -4819,6 +5157,7 @@ document.getElementById("npPlayPauseBtn").onclick = () => toggleSharedMusicPlayP
 document.getElementById("npMuteBtn").onclick = () => toggleLocalMusicMute();
 document.getElementById("npExpandBtn").onclick = () => toggleMusicVideoExpanded();
 document.getElementById("npStopBtn").onclick = () => stopSharedMusic(true);
+document.getElementById("npTryPlayableBtn").onclick = () => retryPlayableYouTubeVersionWeb();
 document.getElementById("npSwitchTrackBtn").onclick = () => openMusicDeckModal();
 
 // Report sheet

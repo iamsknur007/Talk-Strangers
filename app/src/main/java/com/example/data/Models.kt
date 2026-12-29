@@ -108,11 +108,15 @@ enum class SketchWidth {
 enum class MusicSourceType(val label: String, val badge: String) {
     YOUTUBE("YouTube", "YOUTUBE"),
     RADIO("Live Radio", "LIVE RADIO"),
-    PREVIEW("Song Preview", "PREVIEW");
+    PREVIEW("Full Track", "FULL TRACK");
 
     companion object {
         fun fromRaw(raw: String?): MusicSourceType =
-            entries.firstOrNull { it.name == raw } ?: YOUTUBE
+            when (raw?.uppercase()) {
+                "RADIO" -> RADIO
+                "PREVIEW", "FULL_TRACK", "AUDIO" -> PREVIEW
+                else -> YOUTUBE
+            }
     }
 }
 

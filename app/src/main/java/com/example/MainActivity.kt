@@ -279,6 +279,7 @@ private fun TalkStrangesApp() {
                             onYouTubeUserStateChange = vm::onYouTubeUserStateChange,
                             onYouTubeEmbedError = vm::onYouTubeEmbedError,
                             onYouTubeMetaResolved = vm::onYouTubeMetaResolved,
+                            onRetryPlayableYouTube = vm::retryPlayableYouTubeVersion,
                             onCopiedFeedback = {
                                 scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
                             },
@@ -377,12 +378,13 @@ private fun TalkStrangesApp() {
         if (state.showMusicDeckSheet) {
             SharedMusicDeckSheet(
                 musicState = state.sharedMusic,
+                youtubeSearchResults = state.youtubeSearchResults,
                 radioResults = state.radioSearchResults,
                 songPreviewResults = state.songPreviewResults,
                 isLoadingMusicSearch = state.isMusicSearching,
                 musicSearchError = state.musicSearchError,
                 onDismiss = vm::closeMusicDeckSheet,
-                onCueYouTubeUrl = vm::cueYouTubeUrl,
+                onSearchOrCueYouTube = vm::searchOrCueYouTube,
                 onCueTrack = vm::cueSharedTrack,
                 onSearchRadio = vm::searchRadioStations,
                 onSearchSongPreviews = vm::searchSongPreviews,

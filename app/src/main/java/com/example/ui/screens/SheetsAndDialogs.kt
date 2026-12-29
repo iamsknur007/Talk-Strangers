@@ -114,7 +114,7 @@ fun IcebreakerAndGamesSheet(
                             subtitle = if (!activeSharedTrackTitle.isNullOrBlank())
                                 "Playing: $activeSharedTrackTitle"
                             else
-                                "Free YouTube, 24/7 live radio & song previews together",
+                                "Free full YouTube songs, live radio & full tracks together",
                             actionLabel = if (!activeSharedTrackTitle.isNullOrBlank()) "Live" else "Listen",
                             showLiveDot = !activeSharedTrackTitle.isNullOrBlank(),
                             testTag = "tray_open_music_deck",

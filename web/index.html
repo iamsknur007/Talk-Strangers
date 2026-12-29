@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -255,10 +255,11 @@
             </div>
 
             <div id="npEmbedErrorRow" class="np-error-strip hidden">
-              <small class="muted">Uploader disabled embedded playback for this video.</small>
+              <small class="muted">Label blocked this upload from embeds.</small>
               <div class="np-error-actions">
-                <a id="npOpenExternalLink" class="inline-link compact-link" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">Open YouTube ↗</a>
-                <button type="button" id="npSwitchTrackBtn" class="outline-btn-sm">Pick another</button>
+                <button type="button" id="npTryPlayableBtn" class="outline-btn-sm">Play audio version</button>
+                <a id="npOpenExternalLink" class="inline-link compact-link" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">YouTube ↗</a>
+                <button type="button" id="npSwitchTrackBtn" class="outline-btn-sm">Switch</button>
               </div>
             </div>
           </div>
@@ -552,7 +553,7 @@
                   <strong class="row-title">Shared Listening Room</strong>
                   <span id="trayMusicLiveDot" class="status-dot connected hidden"></span>
                 </div>
-                <small id="trayMusicSubtitle" class="block-muted">Listen to YouTube, 24/7 radio, or song previews together free</small>
+                <small id="trayMusicSubtitle" class="block-muted">Listen to full YouTube songs, 24/7 radio &amp; full tracks together free</small>
               </div>
             </div>
             <span id="trayMusicAction" class="mono-accent">Play</span>
@@ -755,13 +756,13 @@
     </div>
   </div>
 
-  <!-- SHEET: SHARED LISTENING ROOM (FREE YOUTUBE, 24/7 LIVE RADIO & SONG PREVIEWS) -->
+  <!-- SHEET: SHARED LISTENING ROOM (FREE FULL YOUTUBE SONGS, 24/7 LIVE RADIO & FULL TRACKS) -->
   <div id="musicDeckModal" class="modal-backdrop hidden">
     <div class="modal-sheet music-deck-sheet" role="dialog" aria-label="Shared listening room">
       <div class="modal-header">
         <div>
           <h3 class="serif-sheet-title">Shared Listening Room</h3>
-          <small class="muted">Free YouTube, live radio &amp; song previews — streamed live, never saved.</small>
+          <small class="muted">Free full-length YouTube songs, live radio &amp; full tracks — streamed live, never saved.</small>
         </div>
         <button type="button" id="closeMusicDeckModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
       </div>
@@ -769,23 +770,27 @@
       <div class="segmented" id="musicDeckTabs" role="tablist" aria-label="Music sources">
         <button type="button" class="seg-btn selected" data-mtab="youtube">YouTube</button>
         <button type="button" class="seg-btn" data-mtab="radio">Live Radio</button>
-        <button type="button" class="seg-btn" data-mtab="songs">Song Search</button>
+        <button type="button" class="seg-btn" data-mtab="songs">Full Songs</button>
       </div>
 
       <div id="musicSearchErrorBox" class="music-search-error hidden" role="status"></div>
 
-      <!-- TAB 1: YOUTUBE -->
+      <!-- TAB 1: YOUTUBE FULL SONG SEARCH + URL -->
       <div id="musicTabYoutube" class="music-tab-pane">
         <form id="ytUrlForm" class="music-search-row">
           <input
             id="ytUrlInput"
-            type="url"
+            type="search"
             autocomplete="off"
-            placeholder="Paste YouTube or YouTube Music link…"
+            placeholder="Search any YouTube song/artist or paste link…"
             class="clean-text-input"
           />
-          <button type="submit" id="cueYtUrlBtn" class="music-submit-btn">Play</button>
+          <button type="submit" id="cueYtUrlBtn" class="music-submit-btn">Search</button>
         </form>
+        <div id="ytSearchResultsWrap" class="hidden">
+          <span class="spec-label">Full-length YouTube songs</span>
+          <div id="ytSearchResultsList" class="hairline-list scroll-pane" style="margin-bottom: 12px;"></div>
+        </div>
         <span class="spec-label">24/7 embed-ready YouTube mixes</span>
         <div id="curatedYtList" class="hairline-list scroll-pane"></div>
       </div>
@@ -806,14 +811,14 @@
         <div id="radioResultsList" class="hairline-list scroll-pane"></div>
       </div>
 
-      <!-- TAB 3: SONG PREVIEWS -->
+      <!-- TAB 3: FULL SONGS (DIRECT FULL-LENGTH AUDIO STREAMS) -->
       <div id="musicTabSongs" class="music-tab-pane hidden">
         <form id="songSearchForm" class="music-search-row">
           <input
             id="songSearchInput"
             type="search"
             autocomplete="off"
-            placeholder="Search any song or artist (30s preview)…"
+            placeholder="Search full-length songs, remixes, artists…"
             class="clean-text-input"
           />
           <button type="submit" id="songSearchBtn" class="music-submit-btn">Find</button>
@@ -845,6 +850,6 @@
 
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./app.js?v=10"></script>
+  <script type="module" src="./app.js?v=11"></script>
 </body>
 </html>

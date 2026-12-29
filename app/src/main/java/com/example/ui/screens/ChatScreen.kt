@@ -134,6 +134,7 @@ fun ChatScreen(
     onYouTubeUserStateChange: (Boolean, Double) -> Unit,
     onYouTubeEmbedError: (Int) -> Unit,
     onYouTubeMetaResolved: (String, String, String) -> Unit,
+    onRetryPlayableYouTube: () -> Unit = {},
     onCopiedFeedback: () -> Unit,
     onNextGamePrompt: () -> Unit,
     onCloseGame: () -> Unit,
@@ -304,7 +305,8 @@ fun ChatScreen(
                 onStopMusic = onStopSharedMusic,
                 onYouTubeUserStateChange = onYouTubeUserStateChange,
                 onYouTubeEmbedError = onYouTubeEmbedError,
-                onYouTubeMetaResolved = onYouTubeMetaResolved
+                onYouTubeMetaResolved = onYouTubeMetaResolved,
+                onRetryPlayableYouTube = onRetryPlayableYouTube
             )
 
             // --- Pinned Game Prompt Strip ---
