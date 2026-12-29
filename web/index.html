@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -532,111 +532,94 @@
     </nav>
   </div>
 
-  <!-- SHEET: PLUS [+] RITUAL TRAY, STARTER QUESTIONS & MINI-GAMES -->
+  <!-- SHEET: PLUS [+] MINIMAL BENTO TRAY, STARTER PROMPTS & MINI-GAMES -->
   <div id="icebreakerModal" class="modal-backdrop hidden">
-    <div class="modal-sheet" role="dialog" aria-label="Shared rituals, starters, and games">
-      <div id="ritualsTraySection" class="section-block hidden">
-        <div class="row-between">
-          <span class="spec-label">Shared rituals</span>
-          <button type="button" id="closeTrayTopBtn" class="icon-btn-sm" aria-label="Close">✕</button>
-        </div>
-        <div class="hairline-list">
-          <button type="button" id="openMusicDeckBtn" class="hairline-item ritual-item">
-            <div class="ritual-item-left">
-              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 18V5l12-2v13"></path>
-                <circle cx="6" cy="18" r="3"></circle>
-                <circle cx="18" cy="16" r="3"></circle>
-              </svg>
-              <div>
-                <div class="ritual-title-row">
-                  <strong class="row-title">Shared Listening Room</strong>
-                  <span id="trayMusicLiveDot" class="status-dot connected hidden"></span>
-                </div>
-                <small id="trayMusicSubtitle" class="block-muted">Listen to full YouTube songs, 24/7 radio &amp; full tracks together free</small>
-              </div>
-            </div>
-            <span id="trayMusicAction" class="mono-accent">Play</span>
-          </button>
+    <div class="modal-sheet tray-sheet" role="dialog" aria-label="Together tools, starters, and games">
+      <div class="tray-top-header">
+        <h3 id="trayHeaderTitle" class="tray-hero-title">Together.</h3>
+        <button type="button" id="closeIcebreakerModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
+      </div>
 
-          <button type="button" id="openBlindCardBtn" class="hairline-item ritual-item">
-            <div class="ritual-item-left">
-              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <div id="ritualsTraySection" class="tray-rituals-wrap hidden">
+        <button type="button" id="openMusicDeckBtn" class="ritual-music-hero">
+          <div class="ritual-music-icon">
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+            </svg>
+          </div>
+          <div class="ritual-music-copy">
+            <div class="ritual-title-row">
+              <strong>Listen together</strong>
+              <span id="trayMusicLiveDot" class="status-dot connected hidden"></span>
+            </div>
+            <small id="trayMusicSubtitle">YouTube · Live radio · Full songs</small>
+          </div>
+          <span id="trayMusicAction" class="ritual-hero-arrow" aria-hidden="true">→</span>
+        </button>
+
+        <div class="ritual-bento-grid">
+          <button type="button" id="openBlindCardBtn" class="ritual-bento-tile">
+            <div class="bento-tile-top">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
                 <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
                 <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
                 <line x1="2" x2="22" y1="2" y2="22"></line>
               </svg>
-              <div>
-                <strong class="row-title">Blind Simultaneous Answer</strong>
-                <small class="block-muted">Both write in secret; unlocks together</small>
-              </div>
             </div>
-            <span class="mono-accent">Ask</span>
+            <div class="bento-tile-copy">
+              <strong>Blind Q&amp;A</strong>
+              <small>Reveal together</small>
+            </div>
           </button>
 
-          <button type="button" id="openSketchpadBtn" class="hairline-item ritual-item">
-            <div class="ritual-item-left">
-              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="openSketchpadBtn" class="ritual-bento-tile">
+            <div class="bento-tile-top">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 19l7-7 3 3-7 7-3-3z"></path>
                 <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path>
                 <path d="M2 2l7.586 7.586"></path>
               </svg>
-              <div>
-                <div class="ritual-title-row">
-                  <strong class="row-title">Live Napkin Sketchpad</strong>
-                  <span id="traySketchLiveDot" class="status-dot connected hidden"></span>
-                </div>
-                <small id="traySketchSubtitle" class="block-muted">Draw together live on shared paper</small>
-              </div>
+              <span id="traySketchLiveDot" class="status-dot connected hidden"></span>
             </div>
-            <span class="mono-accent">Sketch</span>
+            <div class="bento-tile-copy">
+              <strong>Napkin</strong>
+              <small id="traySketchSubtitle">Live sketch</small>
+            </div>
           </button>
 
-          <button type="button" id="openAmbientBtn" class="hairline-item ritual-item">
-            <div class="ritual-item-left">
-              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="openAmbientBtn" class="ritual-bento-tile">
+            <div class="bento-tile-top">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"></path>
               </svg>
-              <div>
-                <div class="ritual-title-row">
-                  <strong class="row-title">Ambient Soundscape</strong>
-                  <span id="trayAmbientLiveDot" class="status-dot connected hidden"></span>
-                </div>
-                <small id="trayAmbientSubtitle" class="block-muted">Sync monsoon rain, night train, or vinyl</small>
-              </div>
+              <span id="trayAmbientLiveDot" class="status-dot connected hidden"></span>
             </div>
-            <span id="trayAmbientAction" class="mono-accent">Tune</span>
+            <div class="bento-tile-copy">
+              <strong>Atmosphere</strong>
+              <small id="trayAmbientSubtitle">Rain &amp; vinyl</small>
+            </div>
           </button>
 
-          <button type="button" id="openTrustCapsuleBtn" class="hairline-item ritual-item">
-            <div class="ritual-item-left">
-              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="openTrustCapsuleBtn" class="ritual-bento-tile">
+            <div class="bento-tile-top">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
               </svg>
-              <div>
-                <strong class="row-title">Mutual Trust Capsule</strong>
-                <small class="block-muted">Seal a handle or song — opens only if both unlock</small>
-              </div>
             </div>
-            <span class="mono-accent">Seal</span>
+            <div class="bento-tile-copy">
+              <strong>Capsule</strong>
+              <small>Mutual unlock</small>
+            </div>
           </button>
         </div>
       </div>
 
-      <div class="modal-header">
-        <div class="segmented compact-seg">
-          <button type="button" class="seg-btn selected tab-btn" data-tab="icebreakers">Questions</button>
-          <button type="button" class="seg-btn tab-btn" data-tab="games">Mini-games</button>
-        </div>
-        <button type="button" id="closeIcebreakerModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
-      </div>
-      <div id="icebreakersTabPane">
-        <div id="packChips" class="segmented pack-seg"></div>
-        <div id="promptCardsList" class="hairline-list scroll-pane"></div>
-      </div>
-      <div id="gamesTabPane" class="hairline-list scroll-pane hidden"></div>
+      <div id="packChips" class="tray-pill-strip" role="tablist" aria-label="Prompt and game categories"></div>
+      <div id="promptCardsList" class="tray-prompt-list scroll-pane"></div>
+      <div id="gamesTabPane" class="tray-games-grid scroll-pane hidden"></div>
     </div>
   </div>
 
@@ -850,6 +833,6 @@
 
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>

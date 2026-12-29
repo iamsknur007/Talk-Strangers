@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,11 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,19 +35,17 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,12 +56,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.AmbientSound
 import com.example.data.MiniGame
 import com.example.data.ReportReason
 import com.example.data.StrangersContent
+import com.example.ui.theme.EditorialSerifFamily
 import com.example.ui.theme.HindSiliguriFamily
+
+private const val GAMES_MODE_KEY = "__GAMES__"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,232 +85,331 @@ fun IcebreakerAndGamesSheet(
     onOpenTrustCapsule: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) }
     val packNames = remember { StrangersContent.icebreakerPacks.keys.toList() }
-    var activePack by remember { mutableStateOf(packNames.first()) }
+    var selectedMode by remember { mutableStateOf(packNames.first()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 32.dp)
         ) {
-            if (inLiveChat) {
-                Text(
-                    text = "SHARED RITUALS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        RitualTrayRow(
-                            icon = Icons.Outlined.Headphones,
-                            title = "Shared Listening Room",
-                            subtitle = if (!activeSharedTrackTitle.isNullOrBlank())
-                                "Playing: $activeSharedTrackTitle"
-                            else
-                                "Free full YouTube songs, live radio & full tracks together",
-                            actionLabel = if (!activeSharedTrackTitle.isNullOrBlank()) "Live" else "Listen",
-                            showLiveDot = !activeSharedTrackTitle.isNullOrBlank(),
-                            testTag = "tray_open_music_deck",
-                            onClick = onOpenMusicDeck
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        RitualTrayRow(
-                            icon = Icons.Outlined.VisibilityOff,
-                            title = "Blind Simultaneous Answer",
-                            subtitle = "Both write in secret; unlocks together",
-                            actionLabel = "Ask",
-                            showLiveDot = false,
-                            testTag = "tray_open_blind_card",
-                            onClick = onOpenBlindCard
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        RitualTrayRow(
-                            icon = Icons.Outlined.Draw,
-                            title = "Live Napkin Sketchpad",
-                            subtitle = if (peerSketchOpen) "Stranger has the napkin open now" else "Draw together live on shared paper",
-                            actionLabel = "Sketch",
-                            showLiveDot = peerSketchOpen,
-                            testTag = "tray_open_sketchpad",
-                            onClick = onOpenSketchpad
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        RitualTrayRow(
-                            icon = Icons.Outlined.GraphicEq,
-                            title = "Ambient Soundscape",
-                            subtitle = if (activeAmbientSound == AmbientSound.NONE)
-                                "Sync monsoon rain, night train, or vinyl"
-                            else
-                                "Playing ${activeAmbientSound.title} together",
-                            actionLabel = if (activeAmbientSound == AmbientSound.NONE) "Tune" else activeAmbientSound.shortLabel,
-                            showLiveDot = activeAmbientSound != AmbientSound.NONE,
-                            testTag = "tray_open_ambient",
-                            onClick = onOpenAmbient
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        RitualTrayRow(
-                            icon = Icons.Outlined.Lock,
-                            title = "Mutual Trust Capsule",
-                            subtitle = "Seal a handle or song — opens only if both unlock",
-                            actionLabel = "Seal",
-                            showLiveDot = false,
-                            testTag = "tray_open_capsule",
-                            onClick = onOpenTrustCapsule
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-            }
-
-            TabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = MaterialTheme.colorScheme.background
+            // --- Clean Bold Editorial Header ---
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("Questions") },
-                    modifier = Modifier.testTag("sheet_tab_icebreakers")
+                Text(
+                    text = if (inLiveChat) "Together." else "Starters.",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = EditorialSerifFamily,
+                        fontSize = 30.sp,
+                        lineHeight = 34.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground
                 )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("Mini-games") },
-                    modifier = Modifier.testTag("sheet_tab_games")
-                )
+
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close tray",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            Spacer(Modifier.height(14.dp))
+            if (inLiveChat) {
+                Spacer(Modifier.height(12.dp))
 
-            if (selectedTab == 0) {
+                // --- Hero Co-Listening Banner (Clean, Seamless, Bold) ---
+                val isMusicLive = !activeSharedTrackTitle.isNullOrBlank()
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (isMusicLive)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    else
+                        MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isMusicLive)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        else
+                            MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenMusicDeck)
+                        .testTag("tray_open_music_deck")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            .heightIn(min = 68.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        packNames.forEach { pack ->
-                            val selected = pack == activePack
-                            Surface(
-                                color = if (selected) MaterialTheme.colorScheme.background else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { activePack = pack }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = pack,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        ),
-                                        color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isMusicLive)
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                    else
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Headphones,
+                                contentDescription = null,
+                                tint = if (isMusicLive)
+                                    MaterialTheme.colorScheme.primary
+                                else
+                                    MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.width(14.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Listen together",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (isMusicLive) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondary)
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (isMusicLive)
+                                    activeSharedTrackTitle.orEmpty()
+                                else
+                                    "YouTube · Live radio · Full songs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isMusicLive)
+                                    MaterialTheme.colorScheme.primary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+
+                        Spacer(Modifier.width(10.dp))
+
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = if (isMusicLive)
+                                MaterialTheme.colorScheme.primary
+                            else
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                // --- Minimal 2x2 Bento Tiles (Zero Clutter, Bold Labels) ---
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        val prompts = StrangersContent.icebreakerPacks[activePack].orEmpty()
-                        prompts.forEachIndexed { index, prompt ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSendIcebreaker(prompt) }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = prompt,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = if (activePack == "Bangla") HindSiliguriFamily else MaterialTheme.typography.bodyMedium.fontFamily
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Send",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            if (index < prompts.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                            }
+                    RitualBentoTile(
+                        icon = Icons.Outlined.VisibilityOff,
+                        title = "Blind Q&A",
+                        meta = "Reveal together",
+                        isLive = false,
+                        testTag = "tray_open_blind_card",
+                        onClick = onOpenBlindCard,
+                        modifier = Modifier.weight(1f)
+                    )
+                    RitualBentoTile(
+                        icon = Icons.Outlined.Draw,
+                        title = "Napkin",
+                        meta = if (peerSketchOpen) "Peer drawing" else "Live sketch",
+                        isLive = peerSketchOpen,
+                        testTag = "tray_open_sketchpad",
+                        onClick = onOpenSketchpad,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val ambientLive = activeAmbientSound != AmbientSound.NONE
+                    RitualBentoTile(
+                        icon = Icons.Outlined.GraphicEq,
+                        title = "Atmosphere",
+                        meta = if (ambientLive) activeAmbientSound.shortLabel else "Rain & vinyl",
+                        isLive = ambientLive,
+                        testTag = "tray_open_ambient",
+                        onClick = onOpenAmbient,
+                        modifier = Modifier.weight(1f)
+                    )
+                    RitualBentoTile(
+                        icon = Icons.Outlined.Lock,
+                        title = "Capsule",
+                        meta = "Mutual unlock",
+                        isLive = false,
+                        testTag = "tray_open_capsule",
+                        onClick = onOpenTrustCapsule,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(Modifier.height(26.dp))
+            } else {
+                Spacer(Modifier.height(10.dp))
+            }
+
+            // --- Single Unified Seamless Pill Strip (Replaces Double-Stacked Tabs) ---
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                packNames.forEachIndexed { idx, pack ->
+                    ModeFilterPill(
+                        label = pack,
+                        selected = selectedMode == pack,
+                        onClick = { selectedMode = pack },
+                        modifier = if (idx == 0) Modifier.testTag("sheet_tab_icebreakers") else Modifier
+                    )
+                }
+                ModeFilterPill(
+                    label = "Games",
+                    selected = selectedMode == GAMES_MODE_KEY,
+                    leadingIcon = Icons.Outlined.Casino,
+                    onClick = { selectedMode = GAMES_MODE_KEY },
+                    modifier = Modifier.testTag("sheet_tab_games")
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            if (selectedMode != GAMES_MODE_KEY) {
+                // --- Seamless Unboxed Prompt List (Generous Air, No Outer Cage, No Repeated "Send" Text) ---
+                val prompts = StrangersContent.icebreakerPacks[selectedMode].orEmpty()
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    prompts.forEachIndexed { index, prompt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSendIcebreaker(prompt) }
+                                .padding(horizontal = 4.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = prompt,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontFamily = if (selectedMode == "Bangla")
+                                        HindSiliguriFamily
+                                    else
+                                        MaterialTheme.typography.bodyLarge.fontFamily,
+                                    lineHeight = 23.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Send prompt",
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        if (index < prompts.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            )
                         }
                     }
                 }
             } else {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                // --- Bold 2-Column Mini-Games Grid ---
+                val games = remember { MiniGame.entries.filter { it != MiniGame.NONE } }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        val games = MiniGame.entries.filter { it != MiniGame.NONE }
-                        games.forEachIndexed { index, game ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onStartMiniGame(game) }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                                    .testTag("start_game_${game.name.lowercase()}"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = game.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = game.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                    games.chunked(2).forEach { rowGames ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowGames.forEach { game ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onStartMiniGame(game) }
+                                        .testTag("start_game_${game.name.lowercase()}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 92.dp)
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = game.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = game.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = "Start",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
                             }
-                            if (index < games.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            if (rowGames.size == 1) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -313,59 +420,137 @@ fun IcebreakerAndGamesSheet(
 }
 
 @Composable
-private fun RitualTrayRow(
+private fun RitualBentoTile(
     icon: ImageVector,
     title: String,
-    subtitle: String,
-    actionLabel: String,
-    showLiveDot: Boolean,
+    meta: String,
+    isLive: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isLive)
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+            else
+                MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 13.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically
+            .testTag(testTag)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 76.dp)
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isLive)
+                        MaterialTheme.colorScheme.secondary
+                    else
+                        MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(19.dp)
                 )
-                if (showLiveDot) {
-                    Spacer(Modifier.width(6.dp))
+                if (isLive) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.secondary)
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isLive)
+                        MaterialTheme.colorScheme.secondary
+                    else
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+) {
+    Surface(
+        color = if (selected)
+            MaterialTheme.colorScheme.onBackground
+        else
+            MaterialTheme.colorScheme.surface,
+        shape = CircleShape,
+        border = if (selected)
+            null
+        else
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .height(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (selected)
+                        MaterialTheme.colorScheme.background
+                    else
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected)
+                    MaterialTheme.colorScheme.background
+                else
+                    MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = actionLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
     }
 }
 

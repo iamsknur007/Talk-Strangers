@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=11")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=12")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=11${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=12${window.location.hash}`);
   }
 })();
 
@@ -3600,37 +3600,38 @@ function syncAmbientControls() {
   waveIcon.classList.toggle("hidden", isAmbientMutedLocally);
   mutedIcon.classList.toggle("hidden", !isAmbientMutedLocally);
 
+  const trayBtn = document.getElementById("openAmbientBtn");
   const trayDot = document.getElementById("trayAmbientLiveDot");
   const traySub = document.getElementById("trayAmbientSubtitle");
-  const trayAct = document.getElementById("trayAmbientAction");
-  if (trayDot && traySub && trayAct) {
+  trayBtn?.classList.toggle("is-live", isActive);
+  if (trayDot && traySub) {
     trayDot.classList.toggle("hidden", !isActive);
     traySub.textContent = isActive
-      ? `Playing ${AMBIENT_SOUNDS[activeAmbientSound].title} together`
-      : "Sync monsoon rain, night train, or vinyl";
-    trayAct.textContent = isActive ? AMBIENT_SOUNDS[activeAmbientSound].shortLabel : "Tune";
+      ? AMBIENT_SOUNDS[activeAmbientSound].shortLabel
+      : "Rain & vinyl";
   }
 }
 
 function syncMusicTrayIndicators() {
   const track = sharedMusic.activeTrack;
+  const heroBtn = document.getElementById("openMusicDeckBtn");
   const dot = document.getElementById("trayMusicLiveDot");
   const sub = document.getElementById("trayMusicSubtitle");
   const act = document.getElementById("trayMusicAction");
   if (!dot || !sub || !act) return;
 
   const isActive = Boolean(track);
+  heroBtn?.classList.toggle("is-live", isActive);
   dot.classList.toggle("hidden", !isActive);
   if (!track) {
-    sub.textContent = "Listen to full YouTube songs, 24/7 radio & full tracks together free";
-    act.textContent = "Play";
+    sub.textContent = "YouTube · Live radio · Full songs";
+    act.textContent = "→";
   } else if (!sharedMusic.hasJoinedListening) {
-    sub.textContent = `Stranger queued: ${track.title}`;
-    act.textContent = "Join";
+    sub.textContent = `Join: ${track.title}`;
+    act.textContent = "→";
   } else {
-    const count = sharedMusic.peerListening ? "2 listening" : "1 listening";
-    sub.textContent = `${count} · ${track.title}`;
-    act.textContent = "Deck";
+    sub.textContent = track.title;
+    act.textContent = "→";
   }
 }
 
@@ -3768,12 +3769,11 @@ function renderNowPlayingBar() {
 function syncSketchIndicators() {
   const showPlusDot = Boolean(peerSketchOpen || sharedMusic.activeTrack);
   document.getElementById("plusSketchDot")?.classList.toggle("hidden", !showPlusDot);
+  document.getElementById("openSketchpadBtn")?.classList.toggle("is-live", peerSketchOpen);
   document.getElementById("traySketchLiveDot")?.classList.toggle("hidden", !peerSketchOpen);
   const traySub = document.getElementById("traySketchSubtitle");
   if (traySub) {
-    traySub.textContent = peerSketchOpen
-      ? "Stranger has the napkin open now"
-      : "Draw together live on shared paper";
+    traySub.textContent = peerSketchOpen ? "Peer drawing" : "Live sketch";
   }
   const sheetDot = document.getElementById("sketchpadPeerDot");
   const sheetStatus = document.getElementById("sketchpadStatusText");
@@ -4456,83 +4456,86 @@ function syncLobbyControls() {
 
 function renderIcebreakerModal() {
   const inChat = Boolean(activeRoom);
+  const headerTitle = document.getElementById("trayHeaderTitle");
+  if (headerTitle) {
+    headerTitle.textContent = inChat ? "Together." : "Starters.";
+  }
   document.getElementById("ritualsTraySection").classList.toggle("hidden", !inChat);
-  document.getElementById("closeIcebreakerModalBtn").classList.toggle("hidden", inChat);
   syncMusicTrayIndicators();
   syncSketchIndicators();
   syncAmbientControls();
 
   const packChips = document.getElementById("packChips");
   const list = document.getElementById("promptCardsList");
+  const gamesPane = document.getElementById("gamesTabPane");
   packChips.replaceChildren();
   list.replaceChildren();
+  gamesPane.replaceChildren();
 
-  for (const packName of Object.keys(ICEBREAKER_PACKS)) {
-    const seg = document.createElement("button");
-    seg.type = "button";
-    seg.className = `seg-btn ${packName === activeIcebreakerPack ? "selected" : ""}`;
-    seg.textContent = packName;
-    seg.onclick = () => {
-      activeIcebreakerPack = packName;
+  const modes = [...Object.keys(ICEBREAKER_PACKS), "Games"];
+  for (const modeName of modes) {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `tray-pill-btn ${modeName === activeIcebreakerPack ? "selected" : ""}`;
+    pill.textContent = modeName;
+    pill.onclick = () => {
+      activeIcebreakerPack = modeName;
       renderIcebreakerModal();
     };
-    packChips.appendChild(seg);
+    packChips.appendChild(pill);
   }
 
-  for (const q of ICEBREAKER_PACKS[activeIcebreakerPack] || []) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "hairline-item";
-    const text = document.createElement("span");
-    text.style.fontSize = "0.92rem";
-    if (activeIcebreakerPack === "Bangla") text.className = "bn-font";
-    text.textContent = q;
-    const action = document.createElement("small");
-    action.className = "mono-accent";
-    action.textContent = "Send";
-    item.append(text, action);
-    item.onclick = () => {
-      document.getElementById("icebreakerModal").classList.add("hidden");
-      if (activeRoom) {
-        sendChatMessage(q, "ICEBREAKER");
-      } else {
-        startLobbySearch();
-      }
-    };
-    list.appendChild(item);
-  }
+  const isGamesMode = activeIcebreakerPack === "Games";
+  list.classList.toggle("hidden", isGamesMode);
+  gamesPane.classList.toggle("hidden", !isGamesMode);
 
-  const gamesPane = document.getElementById("gamesTabPane");
-  gamesPane.replaceChildren();
-  for (const [key, game] of Object.entries(MINI_GAMES)) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "hairline-item";
-    const left = document.createElement("div");
-    const title = document.createElement("strong");
-    title.className = "row-title";
-    title.textContent = game.title;
-    const sub = document.createElement("small");
-    sub.className = "block-muted";
-    sub.textContent = game.subtitle;
-    left.append(title, sub);
-    const action = document.createElement("small");
-    action.className = "mono-accent";
-    action.textContent = "Start";
-    item.append(left, action);
-    item.onclick = () => {
-      document.getElementById("icebreakerModal").classList.add("hidden");
-      if (activeRoom) {
-        syncGameBanner(key, 0);
-        sendChatMessage(`${game.title}: ${game.prompts[0]}`, "GAME_PROMPT");
-      } else {
-        prefs.topic = "GAMES";
-        savePrefs();
-        syncLobbyControls();
-        startLobbySearch();
-      }
-    };
-    gamesPane.appendChild(item);
+  if (!isGamesMode) {
+    for (const q of ICEBREAKER_PACKS[activeIcebreakerPack] || []) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "tray-prompt-row";
+      const text = document.createElement("span");
+      text.className = `tray-prompt-text ${activeIcebreakerPack === "Bangla" ? "bn-font" : ""}`.trim();
+      text.textContent = q;
+      const arrow = document.createElement("span");
+      arrow.className = "tray-prompt-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "→";
+      item.append(text, arrow);
+      item.onclick = () => {
+        document.getElementById("icebreakerModal").classList.add("hidden");
+        if (activeRoom) {
+          sendChatMessage(q, "ICEBREAKER");
+        } else {
+          startLobbySearch();
+        }
+      };
+      list.appendChild(item);
+    }
+  } else {
+    for (const [key, game] of Object.entries(MINI_GAMES)) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "tray-game-tile";
+      const title = document.createElement("strong");
+      title.textContent = game.title;
+      const sub = document.createElement("small");
+      sub.textContent = game.subtitle;
+      tile.append(title, sub);
+      tile.onclick = () => {
+        document.getElementById("icebreakerModal").classList.add("hidden");
+        if (activeRoom) {
+          syncGameBanner(key, 0);
+          sendChatMessage(`${game.title}: ${game.prompts[0]}`, "GAME_PROMPT");
+        } else {
+          prefs.topic = "GAMES";
+          savePrefs();
+          syncLobbyControls();
+          startLobbySearch();
+        }
+      };
+      gamesPane.appendChild(tile);
+    }
   }
 }
 
@@ -4989,18 +4992,6 @@ document.getElementById("chatIcebreakerBtn").onclick = () => {
 };
 document.getElementById("closeIcebreakerModalBtn").onclick = () =>
   document.getElementById("icebreakerModal").classList.add("hidden");
-document.getElementById("closeTrayTopBtn").onclick = () =>
-  document.getElementById("icebreakerModal").classList.add("hidden");
-
-document.querySelectorAll("#icebreakerModal .tab-btn").forEach((btn) => {
-  btn.onclick = () => {
-    document.querySelectorAll("#icebreakerModal .tab-btn").forEach((b) => b.classList.remove("selected"));
-    btn.classList.add("selected");
-    const isGames = btn.dataset.tab === "games";
-    document.getElementById("icebreakersTabPane").classList.toggle("hidden", isGames);
-    document.getElementById("gamesTabPane").classList.toggle("hidden", !isGames);
-  };
-});
 
 // Shared Rituals Modal Listeners
 document.getElementById("openBlindCardBtn").onclick = () => openBlindCardSheet(null);
