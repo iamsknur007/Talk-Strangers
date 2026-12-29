@@ -105,9 +105,29 @@ enum class SketchWidth {
     }
 }
 
+enum class MusicSourceType(val label: String, val badge: String) {
+    YOUTUBE("YouTube", "YOUTUBE"),
+    RADIO("Live Radio", "LIVE RADIO"),
+    PREVIEW("Song Preview", "PREVIEW");
+
+    companion object {
+        fun fromRaw(raw: String?): MusicSourceType =
+            entries.firstOrNull { it.name == raw } ?: YOUTUBE
+    }
+}
+
+enum class MusicSyncAction {
+    CUE, PLAY, PAUSE, SEEK, STOP;
+
+    companion object {
+        fun fromRaw(raw: String?): MusicSyncAction =
+            entries.firstOrNull { it.name == raw } ?: CUE
+    }
+}
+
 enum class MessageKind {
     TEXT, ICEBREAKER, GAME_PROMPT, SYSTEM, REACTION,
-    BLIND_CARD, TRUST_CAPSULE, NAPKIN_SKETCH;
+    BLIND_CARD, TRUST_CAPSULE, NAPKIN_SKETCH, SHARED_TRACK;
 
     companion object {
         fun fromRaw(raw: String?): MessageKind =
@@ -204,6 +224,70 @@ data class UnlockedCapsulePayload(
     val theirs: String,
 )
 
+data class SharedTrack(
+    val trackId: String,
+    val sourceType: MusicSourceType,
+    val title: String,
+    val artist: String,
+    val mediaRef: String,
+    val thumbnailUrl: String = "",
+) {
+    val resolvedThumbnailUrl: String
+        get() = if (thumbnailUrl.isNotBlank()) {
+            thumbnailUrl
+        } else if (sourceType == MusicSourceType.YOUTUBE && mediaRef.length == 11) {
+            "https://i.ytimg.com/vi/$mediaRef/hqdefault.jpg"
+        } else {
+            ""
+        }
+
+    val externalUrl: String
+        get() = when (sourceType) {
+            MusicSourceType.YOUTUBE -> "https://www.youtube.com/watch?v=$mediaRef"
+            MusicSourceType.RADIO, MusicSourceType.PREVIEW -> mediaRef
+        }
+}
+
+data class SharedMusicState(
+    val activeTrack: SharedTrack? = null,
+    val isPlaying: Boolean = false,
+    val anchorPositionSec: Double = 0.0,
+    val anchorEpochMs: Long = 0L,
+    val initiatedByMe: Boolean = false,
+    val hasJoinedListening: Boolean = false,
+    val peerListening: Boolean = false,
+    val isLocallyMuted: Boolean = false,
+    val isExpanded: Boolean = false,
+    val embedErrorCode: Int? = null,
+    val commandNonce: Long = 0L,
+) {
+    fun currentEstimatedPositionSec(nowMs: Long = System.currentTimeMillis()): Double {
+        if (activeTrack == null) return 0.0
+        if (activeTrack.sourceType == MusicSourceType.RADIO) return 0.0
+        if (!isPlaying || anchorEpochMs <= 0L) return anchorPositionSec.coerceAtLeast(0.0)
+        val deltaSec = ((nowMs - anchorEpochMs).coerceAtLeast(0L)) / 1000.0
+        return (anchorPositionSec + deltaSec).coerceAtLeast(0.0)
+    }
+}
+
+object YouTubeUrlParser {
+    private val directIdRegex = Regex("""^[A-Za-z0-9_-]{11}$""")
+    private val watchParamRegex = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
+    private val shortOrPathRegex = Regex(
+        """(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:embed|shorts|live|v)/)([A-Za-z0-9_-]{11})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractVideoId(input: String): String? {
+        val raw = input.trim()
+        if (raw.isEmpty()) return null
+        if (directIdRegex.matches(raw)) return raw
+        watchParamRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+        shortOrPathRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+}
+
 object RitualPayloadCodec {
     fun encodeBlindCard(payload: RevealedBlindCardPayload): String =
         JSONObject().apply {
@@ -291,6 +375,31 @@ object RitualPayloadCodec {
         }
     }.getOrDefault(emptyList())
 
+    fun encodeSharedTrack(track: SharedTrack): String =
+        JSONObject().apply {
+            put("trackId", track.trackId)
+            put("sourceType", track.sourceType.name)
+            put("title", track.title)
+            put("artist", track.artist)
+            put("mediaRef", track.mediaRef)
+            put("thumbnailUrl", track.resolvedThumbnailUrl)
+        }.toString()
+
+    fun decodeSharedTrack(raw: String): SharedTrack? = runCatching {
+        val j = JSONObject(raw)
+        val mediaRef = j.optString("mediaRef")
+        val title = j.optString("title")
+        if (mediaRef.isBlank() || title.isBlank()) return null
+        SharedTrack(
+            trackId = j.optString("trackId").ifBlank { "trk_saved" },
+            sourceType = MusicSourceType.fromRaw(j.optString("sourceType")),
+            title = title,
+            artist = j.optString("artist"),
+            mediaRef = mediaRef,
+            thumbnailUrl = j.optString("thumbnailUrl")
+        )
+    }.getOrNull()
+
     fun humanPreviewFor(kindRaw: String, text: String): String {
         return when (MessageKind.fromRaw(kindRaw)) {
             MessageKind.BLIND_CARD -> {
@@ -302,6 +411,10 @@ object RitualPayloadCodec {
                 if (decoded != null) "Trust Capsule · ${decoded.label}" else "Unlocked Trust Capsule"
             }
             MessageKind.NAPKIN_SKETCH -> "Shared Napkin Sketch"
+            MessageKind.SHARED_TRACK -> {
+                val decoded = decodeSharedTrack(text)
+                if (decoded != null) "Shared Track · ${decoded.title}" else "Shared Music Track"
+            }
             else -> text
         }
     }
@@ -395,6 +508,8 @@ object CodeGenerator {
 
     fun sketchId(): String = "sk_${System.currentTimeMillis()}_${randomHex(6)}"
 
+    fun trackId(): String = "trk_${System.currentTimeMillis()}_${randomHex(6)}"
+
     fun generateRoomKeyBase64(): String {
         val bytes = ByteArray(32)
         rng.nextBytes(bytes)
@@ -460,6 +575,91 @@ object StrangersContent {
         "Social handle",
         "Parting note"
     )
+
+    val curatedYouTubeMixes: List<SharedTrack> = listOf(
+        SharedTrack(
+            trackId = "yt_lofi_girl",
+            sourceType = MusicSourceType.YOUTUBE,
+            title = "lofi hip hop radio — beats to relax/study to",
+            artist = "Lofi Girl · Live Stream",
+            mediaRef = "jfKfPfyJRdk"
+        ),
+        SharedTrack(
+            trackId = "yt_synthwave",
+            sourceType = MusicSourceType.YOUTUBE,
+            title = "synthwave radio — chill & retro night drive",
+            artist = "Lofi Girl · Synthwave",
+            mediaRef = "4xDzrJKXOOY"
+        ),
+        SharedTrack(
+            trackId = "yt_chillhop",
+            sourceType = MusicSourceType.YOUTUBE,
+            title = "Chillhop Radio — jazzy & lofi hip hop beats",
+            artist = "Chillhop Music",
+            mediaRef = "5yx6BWlEVcY"
+        ),
+        SharedTrack(
+            trackId = "yt_coffee_jazz",
+            sourceType = MusicSourceType.YOUTUBE,
+            title = "Relaxing Jazz Piano Radio — Slow Midnight Café",
+            artist = "Cafe Music BGM",
+            mediaRef = "Dx5qFachd3A"
+        ),
+        SharedTrack(
+            trackId = "yt_dark_ambient",
+            sourceType = MusicSourceType.YOUTUBE,
+            title = "dark ambient radio — quiet late-night focus",
+            artist = "Lofi Girl · Ambient",
+            mediaRef = "S_MOd40zlYU"
+        )
+    )
+
+    val curatedRadioStations: List<SharedTrack> = listOf(
+        SharedTrack(
+            trackId = "rad_groovesalad",
+            sourceType = MusicSourceType.RADIO,
+            title = "Groove Salad — Ambient & Downtempo Beats",
+            artist = "SomaFM · 24/7 Ad-Free",
+            mediaRef = "https://ice2.somafm.com/groovesalad-128-mp3"
+        ),
+        SharedTrack(
+            trackId = "rad_lush",
+            sourceType = MusicSourceType.RADIO,
+            title = "Lush — Mellow Female Vocals & Dream Indie",
+            artist = "SomaFM · 24/7 Ad-Free",
+            mediaRef = "https://ice2.somafm.com/lush-128-mp3"
+        ),
+        SharedTrack(
+            trackId = "rad_nightride",
+            sourceType = MusicSourceType.RADIO,
+            title = "Nightride FM — Midnight Synthwave",
+            artist = "Nightride · 24/7 Stream",
+            mediaRef = "https://stream.nightride.fm/nightride.m4a"
+        ),
+        SharedTrack(
+            trackId = "rad_chillsynth",
+            sourceType = MusicSourceType.RADIO,
+            title = "Chillsynth FM — Warm Lo-Fi & Chillwave",
+            artist = "Nightride · 24/7 Stream",
+            mediaRef = "https://stream.nightride.fm/chillsynth.m4a"
+        ),
+        SharedTrack(
+            trackId = "rad_secretagent",
+            sourceType = MusicSourceType.RADIO,
+            title = "Secret Agent — Vintage Lounge & Soundtrack",
+            artist = "SomaFM · 24/7 Ad-Free",
+            mediaRef = "https://ice2.somafm.com/secretagent-128-mp3"
+        ),
+        SharedTrack(
+            trackId = "rad_dronezone",
+            sourceType = MusicSourceType.RADIO,
+            title = "Drone Zone — Atmospheric Space & Calm",
+            artist = "SomaFM · 24/7 Ad-Free",
+            mediaRef = "https://ice2.somafm.com/dronezone-128-mp3"
+        )
+    )
+
+    val radioQuickTags = listOf("Bangla", "Lofi", "Indie", "Jazz", "Acoustic", "Classical")
 
     val icebreakerPacks: Map<String, List<String>> = mapOf(
         "Bangla" to listOf(

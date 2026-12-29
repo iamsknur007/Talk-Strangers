@@ -85,6 +85,7 @@ import com.example.data.ChatTopic
 import com.example.data.MessageKind
 import com.example.data.MiniGame
 import com.example.data.RitualPayloadCodec
+import com.example.data.SharedTrack
 import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
 import com.example.data.WallpaperId
@@ -123,6 +124,16 @@ fun ChatScreen(
     onAnswerBlindCard: (String) -> Unit,
     onUnlockCapsule: (String) -> Unit,
     onToggleAmbientMute: () -> Unit,
+    onJoinSharedMusic: () -> Unit,
+    onToggleMusicPlayPause: () -> Unit,
+    onToggleMusicLocalMute: () -> Unit,
+    onToggleMusicExpand: () -> Unit,
+    onOpenMusicDeck: () -> Unit,
+    onStopSharedMusic: () -> Unit,
+    onCueSharedTrack: (SharedTrack) -> Unit,
+    onYouTubeUserStateChange: (Boolean, Double) -> Unit,
+    onYouTubeEmbedError: (Int) -> Unit,
+    onYouTubeMetaResolved: (String, String, String) -> Unit,
     onCopiedFeedback: () -> Unit,
     onNextGamePrompt: () -> Unit,
     onCloseGame: () -> Unit,
@@ -282,6 +293,20 @@ fun ChatScreen(
                 }
             }
 
+            // --- Slim Top Now Playing Bar (Free Co-DJ YouTube, Live Radio & Song Previews) ---
+            SharedNowPlayingBar(
+                musicState = state.sharedMusic,
+                onJoinListening = onJoinSharedMusic,
+                onTogglePlayPause = onToggleMusicPlayPause,
+                onToggleLocalMute = onToggleMusicLocalMute,
+                onToggleExpand = onToggleMusicExpand,
+                onOpenMusicDeck = onOpenMusicDeck,
+                onStopMusic = onStopSharedMusic,
+                onYouTubeUserStateChange = onYouTubeUserStateChange,
+                onYouTubeEmbedError = onYouTubeEmbedError,
+                onYouTubeMetaResolved = onYouTubeMetaResolved
+            )
+
             // --- Pinned Game Prompt Strip ---
             AnimatedVisibility(
                 visible = activeGame != MiniGame.NONE,
@@ -371,7 +396,8 @@ fun ChatScreen(
                                 onCopyNote = { note ->
                                     clipboard.setText(AnnotatedString(note))
                                     onCopiedFeedback()
-                                }
+                                },
+                                onPlaySharedTrack = onCueSharedTrack
                             )
                         }
                         is ChatTimelineEntry.PendingBlindEntry -> {
@@ -548,6 +574,7 @@ fun ChatBubble(
     isMine: Boolean,
     isDarkTheme: Boolean,
     onCopyNote: (String) -> Unit,
+    onPlaySharedTrack: ((SharedTrack) -> Unit)? = null,
 ) {
     val kind = MessageKind.fromRaw(message.kind)
 
@@ -572,6 +599,18 @@ fun ChatBubble(
             val strokes = remember(message.text) { RitualPayloadCodec.decodeNapkinSketch(message.text) }
             if (strokes.isNotEmpty()) {
                 NapkinSketchCardView(strokes = strokes, isDarkTheme = isDarkTheme)
+                return
+            }
+        }
+
+        MessageKind.SHARED_TRACK -> {
+            val track = remember(message.text) { RitualPayloadCodec.decodeSharedTrack(message.text) }
+            if (track != null) {
+                SharedTrackCardView(
+                    track = track,
+                    onPlayTogether = onPlaySharedTrack,
+                    onCopyLink = onCopyNote
+                )
                 return
             }
         }

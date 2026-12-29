@@ -11,6 +11,8 @@ import com.example.data.ChatTopic
 import com.example.data.CodeGenerator
 import com.example.data.MessageKind
 import com.example.data.MiniGame
+import com.example.data.MusicSourceType
+import com.example.data.MusicSyncAction
 import com.example.data.PeerSketchCursor
 import com.example.data.PiiDetector
 import com.example.data.PreferencesStore
@@ -20,12 +22,16 @@ import com.example.data.ReportReason
 import com.example.data.RevealedBlindCardPayload
 import com.example.data.RitualPayloadCodec
 import com.example.data.SavedChatSummary
+import com.example.data.SharedMusicState
+import com.example.data.SharedTrack
 import com.example.data.SketchStroke
 import com.example.data.StrangersContent
 import com.example.data.TrustCapsuleSession
 import com.example.data.UnlockedCapsulePayload
 import com.example.data.WallpaperId
 import com.example.data.audio.AmbientSoundEngine
+import com.example.data.audio.MusicDiscoveryRepository
+import com.example.data.audio.StreamAudioPlayer
 import com.example.data.relay.LiveRelayEngine
 import com.example.data.relay.RelayEvent
 import com.example.data.relay.TransportCrypto
@@ -97,6 +103,13 @@ data class StrangersUiState(
     val activeAmbientSound: AmbientSound = AmbientSound.NONE,
     val ambientChangedByPeer: Boolean = false,
     val isAmbientMutedLocally: Boolean = false,
+    // Shared Listening Room (Free YouTube, Live Radio & Song Previews)
+    val sharedMusic: SharedMusicState = SharedMusicState(),
+    val showMusicDeckSheet: Boolean = false,
+    val radioSearchResults: List<SharedTrack> = emptyList(),
+    val songPreviewResults: List<SharedTrack> = emptyList(),
+    val isMusicSearching: Boolean = false,
+    val musicSearchError: String? = null,
     // Phone Secure SQL Vault
     val savedChats: List<SavedChatSummary> = emptyList(),
     val selectedVaultRoomId: String? = null,
@@ -125,13 +138,29 @@ class StrangersViewModel(
     val uiState: StateFlow<StrangersUiState> = _uiState.asStateFlow()
 
     private val ambientEngine = AmbientSoundEngine()
+    private val musicDiscovery = MusicDiscoveryRepository()
+    private val streamAudioPlayer = StreamAudioPlayer(
+        onTrackEnded = {
+            viewModelScope.launch {
+                onNativePreviewEnded()
+            }
+        },
+        onStreamError = { errMsg ->
+            viewModelScope.launch {
+                _uiState.update { it.copy(snackbarMessage = errMsg) }
+            }
+        }
+    )
     private val sentBlindReveals = HashSet<String>()
     private val sentCapsuleOpens = HashSet<String>()
+    private var musicSessionOptedIn = false
+    private var lastRemoteMusicSyncMs = 0L
 
     private var relayEngine: LiveRelayEngine? = null
     private var timerJob: Job? = null
     private var typingResetJob: Job? = null
     private var vaultMessagesJob: Job? = null
+    private var musicSearchJob: Job? = null
     private var lastTypingSent = false
 
     init {
@@ -193,9 +222,41 @@ class StrangersViewModel(
     }
 
     private fun resetRoomRitualMemory() {
-        ambientEngine.updateState(AmbientSound.NONE, muted = false)
+        ambientEngine.updateState(AmbientSound.NONE, muted = false, ducked = false)
+        streamAudioPlayer.stop()
+        musicSearchJob?.cancel()
+        musicSessionOptedIn = false
+        lastRemoteMusicSyncMs = 0L
         sentBlindReveals.clear()
         sentCapsuleOpens.clear()
+    }
+
+    private fun refreshAudioEngines() {
+        val st = _uiState.value
+        val music = st.sharedMusic
+        val track = music.activeTrack
+        val musicAudible = track != null &&
+            music.hasJoinedListening &&
+            music.isPlaying &&
+            !music.isLocallyMuted &&
+            music.embedErrorCode == null
+
+        ambientEngine.updateState(
+            sound = st.activeAmbientSound,
+            muted = st.isAmbientMutedLocally,
+            ducked = musicAudible
+        )
+
+        if (track != null && music.hasJoinedListening && track.sourceType != MusicSourceType.YOUTUBE) {
+            streamAudioPlayer.syncState(
+                track = track,
+                shouldPlay = music.isPlaying,
+                targetPositionSec = music.currentEstimatedPositionSec(),
+                muted = music.isLocallyMuted
+            )
+        } else {
+            streamAudioPlayer.stop()
+        }
     }
 
     private fun handleRelayEvent(event: RelayEvent) {
@@ -386,8 +447,6 @@ class StrangersViewModel(
             }
             is RelayEvent.AmbientSynced -> {
                 if (_uiState.value.activeRoom == null) return
-                val muted = _uiState.value.isAmbientMutedLocally
-                ambientEngine.updateState(event.sound, muted = muted)
                 _uiState.update {
                     it.copy(
                         activeAmbientSound = event.sound,
@@ -396,6 +455,90 @@ class StrangersViewModel(
                             "Stranger turned off the room soundscape"
                         else
                             "Stranger tuned the room to ${event.sound.title}"
+                    )
+                }
+                refreshAudioEngines()
+            }
+            is RelayEvent.MusicSyncReceived -> {
+                if (_uiState.value.activeRoom == null) return
+                lastRemoteMusicSyncMs = System.currentTimeMillis()
+                when (event.action) {
+                    MusicSyncAction.STOP -> {
+                        _uiState.update { st ->
+                            st.copy(
+                                sharedMusic = SharedMusicState(),
+                                snackbarMessage = if (st.sharedMusic.activeTrack != null)
+                                    "Stranger ended the shared listening session"
+                                else st.snackbarMessage
+                            )
+                        }
+                        refreshAudioEngines()
+                    }
+                    MusicSyncAction.CUE -> {
+                        val incomingTrack = event.track ?: return
+                        val autoJoined = musicSessionOptedIn
+                        _uiState.update { st ->
+                            st.copy(
+                                sharedMusic = SharedMusicState(
+                                    activeTrack = incomingTrack,
+                                    isPlaying = event.isPlaying,
+                                    anchorPositionSec = event.positionSec,
+                                    anchorEpochMs = event.updatedAtMs,
+                                    initiatedByMe = false,
+                                    hasJoinedListening = autoJoined,
+                                    peerListening = true,
+                                    isLocallyMuted = st.sharedMusic.isLocallyMuted,
+                                    isExpanded = st.sharedMusic.isExpanded && incomingTrack.sourceType == MusicSourceType.YOUTUBE,
+                                    embedErrorCode = null,
+                                    commandNonce = st.sharedMusic.commandNonce + 1L
+                                )
+                            )
+                        }
+                        if (autoJoined) {
+                            relayEngine?.sendMusicJoin(true)
+                        }
+                        refreshAudioEngines()
+                    }
+                    MusicSyncAction.PLAY, MusicSyncAction.PAUSE, MusicSyncAction.SEEK -> {
+                        _uiState.update { st ->
+                            val curTrack = event.track ?: st.sharedMusic.activeTrack ?: return
+                            st.copy(
+                                sharedMusic = st.sharedMusic.copy(
+                                    activeTrack = curTrack,
+                                    isPlaying = event.isPlaying,
+                                    anchorPositionSec = event.positionSec,
+                                    anchorEpochMs = event.updatedAtMs,
+                                    peerListening = true,
+                                    commandNonce = st.sharedMusic.commandNonce + 1L
+                                )
+                            )
+                        }
+                        refreshAudioEngines()
+                    }
+                }
+            }
+            is RelayEvent.MusicJoinReceived -> {
+                if (_uiState.value.activeRoom == null) return
+                _uiState.update { st ->
+                    if (st.sharedMusic.activeTrack == null) st
+                    else st.copy(
+                        sharedMusic = st.sharedMusic.copy(peerListening = event.joined),
+                        snackbarMessage = if (event.joined && !st.sharedMusic.peerListening)
+                            "Stranger tuned into the track with you"
+                        else st.snackbarMessage
+                    )
+                }
+                val cur = _uiState.value.sharedMusic
+                val track = cur.activeTrack
+                if (event.joined && track != null && cur.hasJoinedListening && track.sourceType != MusicSourceType.RADIO) {
+                    val livePos = currentLiveMusicPositionSec()
+                    val now = System.currentTimeMillis()
+                    relayEngine?.sendMusicSync(
+                        action = MusicSyncAction.SEEK,
+                        track = track,
+                        isPlaying = cur.isPlaying,
+                        positionSec = livePos,
+                        updatedAtMs = now
                     )
                 }
             }
@@ -784,7 +927,6 @@ class StrangersViewModel(
     }
 
     fun selectAmbientSound(sound: AmbientSound) {
-        ambientEngine.updateState(sound, muted = false)
         relayEngine?.sendAmbientSync(sound)
         _uiState.update {
             it.copy(
@@ -798,6 +940,7 @@ class StrangersViewModel(
                     "Synced room to ${sound.title}"
             )
         }
+        refreshAudioEngines()
     }
 
     fun toggleLocalAmbientMute() {
@@ -807,8 +950,308 @@ class StrangersViewModel(
             return
         }
         val nextMuted = !state.isAmbientMutedLocally
-        ambientEngine.updateState(state.activeAmbientSound, muted = nextMuted)
         _uiState.update { it.copy(isAmbientMutedLocally = nextMuted) }
+        refreshAudioEngines()
+    }
+
+    // --- Shared Listening Room (Free Co-DJ YouTube, Live Radio & Song Previews) ---
+
+    fun openMusicDeckSheet() {
+        _uiState.update {
+            it.copy(
+                showIcebreakerSheet = false,
+                showMusicDeckSheet = true,
+                musicSearchError = null
+            )
+        }
+    }
+
+    fun closeMusicDeckSheet() {
+        _uiState.update {
+            it.copy(
+                showMusicDeckSheet = false,
+                musicSearchError = null
+            )
+        }
+    }
+
+    fun cueYouTubeUrl(rawUrl: String) {
+        if (_uiState.value.activeRoom == null) return
+        musicSearchJob?.cancel()
+        _uiState.update { it.copy(isMusicSearching = true, musicSearchError = null) }
+        musicSearchJob = viewModelScope.launch {
+            val resolved = musicDiscovery.resolveYouTubeUrl(rawUrl)
+            if (resolved == null) {
+                _uiState.update {
+                    it.copy(
+                        isMusicSearching = false,
+                        musicSearchError = "Paste a valid YouTube or YouTube Music link (e.g. youtu.be/... or youtube.com/watch?v=...)"
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(isMusicSearching = false, musicSearchError = null) }
+                cueSharedTrack(resolved)
+            }
+        }
+    }
+
+    fun searchRadioStations(query: String) {
+        musicSearchJob?.cancel()
+        _uiState.update { it.copy(isMusicSearching = true, musicSearchError = null) }
+        musicSearchJob = viewModelScope.launch {
+            val results = musicDiscovery.searchRadioStations(query)
+            _uiState.update {
+                it.copy(
+                    isMusicSearching = false,
+                    radioSearchResults = results,
+                    musicSearchError = if (results.isEmpty()) "No HTTPS radio streams matched \"$query\"" else null
+                )
+            }
+        }
+    }
+
+    fun searchSongPreviews(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        musicSearchJob?.cancel()
+        _uiState.update { it.copy(isMusicSearching = true, musicSearchError = null) }
+        musicSearchJob = viewModelScope.launch {
+            val results = musicDiscovery.searchSongPreviews(trimmed)
+            _uiState.update {
+                it.copy(
+                    isMusicSearching = false,
+                    songPreviewResults = results,
+                    musicSearchError = if (results.isEmpty()) "No free song previews found for \"$trimmed\"" else null
+                )
+            }
+        }
+    }
+
+    fun cueSharedTrack(track: SharedTrack) {
+        val state = _uiState.value
+        val engine = relayEngine ?: return
+        if (state.activeRoom == null) return
+
+        val freshTrack = track.copy(trackId = CodeGenerator.trackId())
+        val now = System.currentTimeMillis()
+        musicSessionOptedIn = true
+
+        val sent = engine.sendMusicSync(
+            action = MusicSyncAction.CUE,
+            track = freshTrack,
+            isPlaying = true,
+            positionSec = 0.0,
+            updatedAtMs = now
+        )
+        if (!sent) {
+            _uiState.update { it.copy(snackbarMessage = "Reconnecting to live relay… try again") }
+            return
+        }
+        engine.sendMusicJoin(true)
+
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = SharedMusicState(
+                    activeTrack = freshTrack,
+                    isPlaying = true,
+                    anchorPositionSec = 0.0,
+                    anchorEpochMs = now,
+                    initiatedByMe = true,
+                    hasJoinedListening = true,
+                    peerListening = st.sharedMusic.peerListening,
+                    isLocallyMuted = false,
+                    isExpanded = st.sharedMusic.isExpanded && freshTrack.sourceType == MusicSourceType.YOUTUBE,
+                    embedErrorCode = null,
+                    commandNonce = st.sharedMusic.commandNonce + 1L
+                ),
+                showMusicDeckSheet = false,
+                musicSearchError = null
+            )
+        }
+        refreshAudioEngines()
+
+        // Drop encrypted metadata-only keepsake card into chat & local vault (zero audio bytes saved)
+        val keepsakeJson = RitualPayloadCodec.encodeSharedTrack(freshTrack)
+        sendMessage(overrideText = keepsakeJson, kind = MessageKind.SHARED_TRACK)
+    }
+
+    fun joinSharedListening() {
+        val cur = _uiState.value.sharedMusic
+        if (cur.activeTrack == null) return
+        musicSessionOptedIn = true
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    hasJoinedListening = true,
+                    isLocallyMuted = false,
+                    commandNonce = st.sharedMusic.commandNonce + 1L
+                )
+            )
+        }
+        relayEngine?.sendMusicJoin(true)
+        refreshAudioEngines()
+    }
+
+    private fun currentLiveMusicPositionSec(): Double {
+        val cur = _uiState.value.sharedMusic
+        val track = cur.activeTrack ?: return 0.0
+        return when (track.sourceType) {
+            MusicSourceType.RADIO -> 0.0
+            MusicSourceType.PREVIEW -> {
+                val nativeSec = streamAudioPlayer.currentPositionSec()
+                if (nativeSec > 0.1) nativeSec else cur.currentEstimatedPositionSec()
+            }
+            MusicSourceType.YOUTUBE -> cur.currentEstimatedPositionSec()
+        }
+    }
+
+    fun toggleSharedMusicPlayPause() {
+        val cur = _uiState.value.sharedMusic
+        val track = cur.activeTrack ?: return
+        val nextPlaying = !cur.isPlaying
+        val pos = currentLiveMusicPositionSec()
+        val now = System.currentTimeMillis()
+
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    isPlaying = nextPlaying,
+                    anchorPositionSec = pos,
+                    anchorEpochMs = now,
+                    commandNonce = st.sharedMusic.commandNonce + 1L
+                )
+            )
+        }
+        relayEngine?.sendMusicSync(
+            action = if (nextPlaying) MusicSyncAction.PLAY else MusicSyncAction.PAUSE,
+            track = track,
+            isPlaying = nextPlaying,
+            positionSec = pos,
+            updatedAtMs = now
+        )
+        refreshAudioEngines()
+    }
+
+    fun toggleLocalMusicMute() {
+        val cur = _uiState.value.sharedMusic
+        if (cur.activeTrack == null) return
+        val nextMuted = !cur.isLocallyMuted
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    isLocallyMuted = nextMuted,
+                    commandNonce = st.sharedMusic.commandNonce + 1L
+                )
+            )
+        }
+        refreshAudioEngines()
+    }
+
+    fun toggleMusicVideoExpanded() {
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(isExpanded = !st.sharedMusic.isExpanded)
+            )
+        }
+    }
+
+    fun stopSharedMusic() {
+        val cur = _uiState.value.sharedMusic
+        val wasJoined = cur.hasJoinedListening
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = SharedMusicState(),
+                showMusicDeckSheet = false
+            )
+        }
+        refreshAudioEngines()
+        if (wasJoined) {
+            relayEngine?.sendMusicSync(
+                action = MusicSyncAction.STOP,
+                track = null,
+                isPlaying = false,
+                positionSec = 0.0
+            )
+        } else {
+            relayEngine?.sendMusicJoin(false)
+        }
+    }
+
+    fun onYouTubeUserStateChange(isPlaying: Boolean, positionSec: Double) {
+        val now = System.currentTimeMillis()
+        if (now - lastRemoteMusicSyncMs < 950L) return
+        val cur = _uiState.value.sharedMusic
+        val track = cur.activeTrack ?: return
+        if (track.sourceType != MusicSourceType.YOUTUBE || !cur.hasJoinedListening) return
+
+        val drift = kotlin.math.abs(cur.currentEstimatedPositionSec(now) - positionSec)
+        if (cur.isPlaying == isPlaying && drift < 2.5) return
+
+        _uiState.update { st ->
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    isPlaying = isPlaying,
+                    anchorPositionSec = positionSec,
+                    anchorEpochMs = now
+                )
+            )
+        }
+        val action = when {
+            cur.isPlaying != isPlaying -> if (isPlaying) MusicSyncAction.PLAY else MusicSyncAction.PAUSE
+            else -> MusicSyncAction.SEEK
+        }
+        relayEngine?.sendMusicSync(
+            action = action,
+            track = track,
+            isPlaying = isPlaying,
+            positionSec = positionSec,
+            updatedAtMs = now
+        )
+        refreshAudioEngines()
+    }
+
+    fun onYouTubeEmbedError(errorCode: Int) {
+        _uiState.update { st ->
+            if (st.sharedMusic.activeTrack?.sourceType != MusicSourceType.YOUTUBE) st
+            else st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    embedErrorCode = errorCode,
+                    isPlaying = false
+                )
+            )
+        }
+        refreshAudioEngines()
+    }
+
+    fun onYouTubeMetaResolved(videoId: String, title: String, author: String) {
+        _uiState.update { st ->
+            val curTrack = st.sharedMusic.activeTrack ?: return@update st
+            if (curTrack.sourceType != MusicSourceType.YOUTUBE || curTrack.mediaRef != videoId) return@update st
+            if (curTrack.title != "YouTube Music Session") return@update st
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    activeTrack = curTrack.copy(
+                        title = title.take(160),
+                        artist = author.ifBlank { "YouTube" }.take(120)
+                    )
+                )
+            )
+        }
+    }
+
+    private fun onNativePreviewEnded() {
+        _uiState.update { st ->
+            val track = st.sharedMusic.activeTrack ?: return@update st
+            if (track.sourceType != MusicSourceType.PREVIEW) return@update st
+            st.copy(
+                sharedMusic = st.sharedMusic.copy(
+                    isPlaying = false,
+                    anchorPositionSec = 0.0,
+                    anchorEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
+        refreshAudioEngines()
     }
 
     // --- Navigation ---
@@ -971,6 +1414,9 @@ class StrangersViewModel(
                 activeAmbientSound = AmbientSound.NONE,
                 ambientChangedByPeer = false,
                 isAmbientMutedLocally = false,
+                sharedMusic = SharedMusicState(),
+                showMusicDeckSheet = false,
+                musicSearchError = null,
                 messageDraft = "",
                 piiWarning = null,
                 searchSeconds = 0L,
@@ -1026,6 +1472,9 @@ class StrangersViewModel(
                 activeAmbientSound = AmbientSound.NONE,
                 ambientChangedByPeer = false,
                 isAmbientMutedLocally = false,
+                sharedMusic = SharedMusicState(),
+                showMusicDeckSheet = false,
+                musicSearchError = null,
                 messageDraft = "",
                 piiWarning = null,
                 searchSeconds = 0L,
@@ -1081,6 +1530,9 @@ class StrangersViewModel(
                 activeAmbientSound = AmbientSound.NONE,
                 ambientChangedByPeer = false,
                 isAmbientMutedLocally = false,
+                sharedMusic = SharedMusicState(),
+                showMusicDeckSheet = false,
+                musicSearchError = null,
                 chatSeconds = 0L,
                 isStrangerTyping = false
             )
@@ -1285,6 +1737,9 @@ class StrangersViewModel(
                 activeAmbientSound = AmbientSound.NONE,
                 ambientChangedByPeer = false,
                 isAmbientMutedLocally = false,
+                sharedMusic = SharedMusicState(),
+                showMusicDeckSheet = false,
+                musicSearchError = null,
                 endedSummary = summary,
                 isStrangerTyping = false,
                 showIcebreakerSheet = false,
@@ -1376,6 +1831,8 @@ class StrangersViewModel(
     override fun onCleared() {
         super.onCleared()
         ambientEngine.release()
+        streamAudioPlayer.release()
+        musicSearchJob?.cancel()
         timerJob?.cancel()
         typingResetJob?.cancel()
         vaultMessagesJob?.cancel()

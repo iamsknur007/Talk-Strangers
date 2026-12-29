@@ -8,7 +8,10 @@ import com.example.data.ChatTopic
 import com.example.data.CodeGenerator
 import com.example.data.MessageKind
 import com.example.data.MiniGame
+import com.example.data.MusicSourceType
+import com.example.data.MusicSyncAction
 import com.example.data.Region
+import com.example.data.SharedTrack
 import com.example.data.SketchColor
 import com.example.data.SketchStroke
 import com.example.data.SketchWidth
@@ -70,6 +73,20 @@ sealed interface RelayEvent {
     data class SketchStrokeReceived(val stroke: SketchStroke, val done: Boolean) : RelayEvent
     data class SketchClearedByPeer(val senderId: String) : RelayEvent
     data class AmbientSynced(val sound: AmbientSound, val senderId: String) : RelayEvent
+
+    data class MusicSyncReceived(
+        val senderId: String,
+        val action: MusicSyncAction,
+        val track: SharedTrack?,
+        val isPlaying: Boolean,
+        val positionSec: Double,
+        val updatedAtMs: Long,
+    ) : RelayEvent
+
+    data class MusicJoinReceived(
+        val senderId: String,
+        val joined: Boolean,
+    ) : RelayEvent
 }
 
 /**
@@ -364,6 +381,46 @@ class LiveRelayEngine(
                 put("type", "AMBIENT_SYNC")
                 put("senderId", myAnonId)
                 put("sound", sound.name)
+            }
+        )
+    }
+
+    fun sendMusicSync(
+        action: MusicSyncAction,
+        track: SharedTrack?,
+        isPlaying: Boolean,
+        positionSec: Double,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val trackObj = track?.let {
+            JSONObject().apply {
+                put("trackId", it.trackId)
+                put("sourceType", it.sourceType.name)
+                put("title", it.title)
+                put("artist", it.artist)
+                put("mediaRef", it.mediaRef)
+                put("thumbnailUrl", it.resolvedThumbnailUrl)
+            }
+        }
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "MUSIC_SYNC")
+                put("senderId", myAnonId)
+                put("action", action.name)
+                if (trackObj != null) put("track", trackObj)
+                put("isPlaying", isPlaying)
+                put("positionSec", positionSec)
+                put("updatedAtMs", updatedAtMs)
+            }
+        )
+    }
+
+    fun sendMusicJoin(joined: Boolean): Boolean {
+        return publishEncryptedToRoom(
+            JSONObject().apply {
+                put("type", "MUSIC_JOIN")
+                put("senderId", myAnonId)
+                put("joined", joined)
             }
         )
     }
@@ -708,6 +765,42 @@ class LiveRelayEngine(
             "AMBIENT_SYNC" -> {
                 val sound = AmbientSound.fromRaw(json.optString("sound"))
                 _events.tryEmit(RelayEvent.AmbientSynced(sound = sound, senderId = senderId))
+            }
+            "MUSIC_SYNC" -> {
+                val action = MusicSyncAction.fromRaw(json.optString("action"))
+                val trackObj = json.optJSONObject("track")
+                val parsedTrack = trackObj?.let { t ->
+                    val mediaRef = t.optString("mediaRef")
+                    val title = t.optString("title")
+                    if (mediaRef.isNotBlank() && title.isNotBlank()) {
+                        SharedTrack(
+                            trackId = t.optString("trackId").ifBlank { CodeGenerator.trackId() },
+                            sourceType = MusicSourceType.fromRaw(t.optString("sourceType")),
+                            title = title.take(160),
+                            artist = t.optString("artist").take(120),
+                            mediaRef = mediaRef.take(600),
+                            thumbnailUrl = t.optString("thumbnailUrl").take(600)
+                        )
+                    } else null
+                }
+                _events.tryEmit(
+                    RelayEvent.MusicSyncReceived(
+                        senderId = senderId,
+                        action = action,
+                        track = parsedTrack,
+                        isPlaying = json.optBoolean("isPlaying", false),
+                        positionSec = json.optDouble("positionSec", 0.0).let { if (it.isNaN() || it < 0.0) 0.0 else it },
+                        updatedAtMs = json.optLong("updatedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+            "MUSIC_JOIN" -> {
+                _events.tryEmit(
+                    RelayEvent.MusicJoinReceived(
+                        senderId = senderId,
+                        joined = json.optBoolean("joined", true)
+                    )
+                )
             }
             "LEAVE" -> {
                 mqtt.unsubscribe(roomTopic(room.id))

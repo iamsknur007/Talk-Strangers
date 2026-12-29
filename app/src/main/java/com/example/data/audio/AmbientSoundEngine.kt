@@ -22,14 +22,18 @@ class AmbientSoundEngine {
     private var isMuted: Boolean = false
 
     @Volatile
+    private var isDucked: Boolean = false
+
+    @Volatile
     private var running: Boolean = false
 
     private var workerThread: Thread? = null
 
     @Synchronized
-    fun updateState(sound: AmbientSound, muted: Boolean) {
+    fun updateState(sound: AmbientSound, muted: Boolean, ducked: Boolean = false) {
         targetSound = sound
         isMuted = muted
+        isDucked = ducked
         val shouldPlay = sound != AmbientSound.NONE && !muted
         if (shouldPlay && !running) {
             startEngine()
@@ -121,7 +125,11 @@ class AmbientSoundEngine {
             while (running && !Thread.currentThread().isInterrupted) {
                 val desiredSound = targetSound
                 val wantSilence = desiredSound == AmbientSound.NONE || isMuted
-                val desiredMaster = if (wantSilence) 0.0 else 1.0
+                val desiredMaster = when {
+                    wantSilence -> 0.0
+                    isDucked -> 0.28
+                    else -> 1.0
+                }
 
                 for (i in 0 until chunkFrames) {
                     // Smooth 350ms master gain ramp

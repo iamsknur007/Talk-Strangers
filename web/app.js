@@ -16,9 +16,9 @@
   }
   document.getElementById("apiModal")?.remove();
   document.getElementById("authBannerCard")?.remove();
-  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=9")) {
+  if (!document.getElementById("bottomNav") && !window.location.search.includes("v=10")) {
     const sep = window.location.search ? "&" : "?";
-    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=9${window.location.hash}`);
+    window.location.replace(`${window.location.pathname}${window.location.search}${sep}v=10${window.location.hash}`);
   }
 })();
 
@@ -80,6 +80,102 @@ const BLIND_CARD_PROMPTS = [
   "What truth did it take you too long to accept?",
   "If tonight had a movie title, what would you call it?",
 ];
+
+const CURATED_YOUTUBE_MIXES = [
+  {
+    trackId: "yt_lofi_girl",
+    sourceType: "YOUTUBE",
+    title: "lofi hip hop radio — beats to relax/study to",
+    artist: "Lofi Girl · Live Stream",
+    mediaRef: "jfKfPfyJRdk",
+    thumbnailUrl: "https://i.ytimg.com/vi/jfKfPfyJRdk/hqdefault.jpg",
+  },
+  {
+    trackId: "yt_synthwave",
+    sourceType: "YOUTUBE",
+    title: "synthwave radio — chill & retro night drive",
+    artist: "Lofi Girl · Synthwave",
+    mediaRef: "4xDzrJKXOOY",
+    thumbnailUrl: "https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg",
+  },
+  {
+    trackId: "yt_chillhop",
+    sourceType: "YOUTUBE",
+    title: "Chillhop Radio — jazzy & lofi hip hop beats",
+    artist: "Chillhop Music",
+    mediaRef: "5yx6BWlEVcY",
+    thumbnailUrl: "https://i.ytimg.com/vi/5yx6BWlEVcY/hqdefault.jpg",
+  },
+  {
+    trackId: "yt_coffee_jazz",
+    sourceType: "YOUTUBE",
+    title: "Relaxing Jazz Piano Radio — Slow Midnight Café",
+    artist: "Cafe Music BGM",
+    mediaRef: "Dx5qFachd3A",
+    thumbnailUrl: "https://i.ytimg.com/vi/Dx5qFachd3A/hqdefault.jpg",
+  },
+  {
+    trackId: "yt_dark_ambient",
+    sourceType: "YOUTUBE",
+    title: "dark ambient radio — quiet late-night focus",
+    artist: "Lofi Girl · Ambient",
+    mediaRef: "S_MOd40zlYU",
+    thumbnailUrl: "https://i.ytimg.com/vi/S_MOd40zlYU/hqdefault.jpg",
+  },
+];
+
+const CURATED_RADIO_STATIONS = [
+  {
+    trackId: "rad_groovesalad",
+    sourceType: "RADIO",
+    title: "Groove Salad — Ambient & Downtempo Beats",
+    artist: "SomaFM · 24/7 Ad-Free",
+    mediaRef: "https://ice2.somafm.com/groovesalad-128-mp3",
+    thumbnailUrl: "",
+  },
+  {
+    trackId: "rad_lush",
+    sourceType: "RADIO",
+    title: "Lush — Mellow Female Vocals & Dream Indie",
+    artist: "SomaFM · 24/7 Ad-Free",
+    mediaRef: "https://ice2.somafm.com/lush-128-mp3",
+    thumbnailUrl: "",
+  },
+  {
+    trackId: "rad_nightride",
+    sourceType: "RADIO",
+    title: "Nightride FM — Midnight Synthwave",
+    artist: "Nightride · 24/7 Stream",
+    mediaRef: "https://stream.nightride.fm/nightride.m4a",
+    thumbnailUrl: "",
+  },
+  {
+    trackId: "rad_chillsynth",
+    sourceType: "RADIO",
+    title: "Chillsynth FM — Warm Lo-Fi & Chillwave",
+    artist: "Nightride · 24/7 Stream",
+    mediaRef: "https://stream.nightride.fm/chillsynth.m4a",
+    thumbnailUrl: "",
+  },
+  {
+    trackId: "rad_secretagent",
+    sourceType: "RADIO",
+    title: "Secret Agent — Vintage Lounge & Soundtrack",
+    artist: "SomaFM · 24/7 Ad-Free",
+    mediaRef: "https://ice2.somafm.com/secretagent-128-mp3",
+    thumbnailUrl: "",
+  },
+  {
+    trackId: "rad_dronezone",
+    sourceType: "RADIO",
+    title: "Drone Zone — Atmospheric Space & Calm",
+    artist: "SomaFM · 24/7 Ad-Free",
+    mediaRef: "https://ice2.somafm.com/dronezone-128-mp3",
+    thumbnailUrl: "",
+  },
+];
+
+const RADIO_QUICK_TAGS = ["Bangla", "Lofi", "Indie", "Jazz", "Acoustic", "Classical"];
 
 const WAITING_LINES = [
   "Brewing a cup of cha while finding your stranger…",
@@ -263,7 +359,53 @@ function humanPreviewFor(kind, text) {
   if (kind === "NAPKIN_SKETCH") {
     return "Shared Napkin Sketch";
   }
+  if (kind === "SHARED_TRACK") {
+    try {
+      const p = JSON.parse(text);
+      return p?.title ? `Shared Track · ${p.title}` : "Shared Music Track";
+    } catch {
+      return "Shared Music Track";
+    }
+  }
   return String(text || "");
+}
+
+function extractYouTubeVideoId(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  if (/^[A-Za-z0-9_-]{11}$/.test(raw)) return raw;
+  const watchMatch = raw.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+  if (watchMatch?.[1]) return watchMatch[1];
+  const pathMatch = raw.match(
+    /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed|shorts|live|v)\/)([A-Za-z0-9_-]{11})/i
+  );
+  return pathMatch?.[1] || null;
+}
+
+function resolveTrackThumbUrl(track) {
+  if (!track) return "";
+  if (track.thumbnailUrl && /^https:\/\//i.test(track.thumbnailUrl)) {
+    return track.thumbnailUrl;
+  }
+  if (track.sourceType === "YOUTUBE" && /^[A-Za-z0-9_-]{11}$/.test(track.mediaRef || "")) {
+    return `https://i.ytimg.com/vi/${track.mediaRef}/hqdefault.jpg`;
+  }
+  return "";
+}
+
+function resolveTrackExternalUrl(track) {
+  if (!track) return "https://www.youtube.com";
+  if (track.sourceType === "YOUTUBE") {
+    const vid = extractYouTubeVideoId(track.mediaRef) || "";
+    return vid ? `https://www.youtube.com/watch?v=${vid}` : "https://www.youtube.com";
+  }
+  return /^https:\/\//i.test(track.mediaRef || "") ? track.mediaRef : "https://www.youtube.com";
+}
+
+function sourceShortLabel(sourceType) {
+  if (sourceType === "YOUTUBE") return "YouTube";
+  if (sourceType === "RADIO") return "Live Radio";
+  return "30s Preview";
 }
 
 // ============================================================================
@@ -280,6 +422,7 @@ class WebAmbientAudioEngine {
     this.crackleBuffer = null;
     this.currentSound = "NONE";
     this.isMuted = false;
+    this.isDucked = false;
   }
 
   ensureContext() {
@@ -354,10 +497,11 @@ class WebAmbientAudioEngine {
     this.activeSourceNodes = [];
   }
 
-  update(sound, muted) {
+  update(sound, muted, ducked = this.isDucked) {
     const prevSound = this.currentSound;
     this.currentSound = sound || "NONE";
     this.isMuted = Boolean(muted);
+    this.isDucked = Boolean(ducked);
 
     if (this.currentSound === "NONE" || this.isMuted) {
       if (this.ctx && this.masterGain) {
@@ -382,7 +526,8 @@ class WebAmbientAudioEngine {
       this.mountPresetGraph(this.currentSound);
     }
 
-    this.masterGain.gain.setTargetAtTime(0.32, ctx.currentTime, 0.22);
+    const targetGain = this.isDucked ? 0.1 : 0.32;
+    this.masterGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.22);
     return ctx.state === "running";
   }
 
@@ -508,6 +653,422 @@ class WebAmbientAudioEngine {
       this.activeSourceNodes.push(brownSrc, crackleSrc, warmOsc, brownGain, hp, crackleGain, warmGain);
     }
   }
+}
+
+// ============================================================================
+// 2B. SHARED LISTENING MEDIA CONTROLLER & ZERO-KEY DISCOVERY (YOUTUBE + RADIO + PREVIEWS)
+// ============================================================================
+class WebMusicController {
+  constructor({ onUserYtStateChange, onYtEmbedError, onYtMetaResolved, onPreviewEnded }) {
+    this.onUserYtStateChange = onUserYtStateChange;
+    this.onYtEmbedError = onYtEmbedError;
+    this.onYtMetaResolved = onYtMetaResolved;
+    this.onPreviewEnded = onPreviewEnded;
+
+    this.ytApiPromise = null;
+    this.ytPlayer = null;
+    this.ytReady = false;
+    this.loadedYtId = null;
+    this.pendingYtCommand = null;
+    this.ytSuppressUntil = 0;
+
+    this.audio = new Audio();
+    this.audio.preload = "none";
+    this.loadedAudioUrl = "";
+    this.activeSourceType = null;
+
+    this.audio.addEventListener("ended", () => {
+      if (this.activeSourceType === "PREVIEW") {
+        this.onPreviewEnded?.();
+      }
+    });
+  }
+
+  ensureYouTubeApi() {
+    if (window.YT && window.YT.Player) return Promise.resolve(window.YT);
+    if (this.ytApiPromise) return this.ytApiPromise;
+
+    this.ytApiPromise = new Promise((resolve) => {
+      const prevCb = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prevCb === "function") prevCb();
+        resolve(window.YT);
+      };
+      if (!document.getElementById("ytIframeApiScript")) {
+        const script = document.createElement("script");
+        script.id = "ytIframeApiScript";
+        script.src = "https://www.youtube.com/iframe_api";
+        script.async = true;
+        document.head.appendChild(script);
+      }
+    });
+    return this.ytApiPromise;
+  }
+
+  async ensureYtPlayer() {
+    const YT = await this.ensureYouTubeApi();
+    if (this.ytPlayer && this.ytReady) return this.ytPlayer;
+    if (this.ytPlayer) return null;
+
+    return new Promise((resolve) => {
+      this.ytPlayer = new YT.Player("ytPlayerHost", {
+        width: "100%",
+        height: "100%",
+        playerVars: {
+          autoplay: 0,
+          playsinline: 1,
+          controls: 1,
+          rel: 0,
+          modestbranding: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: () => {
+            this.ytReady = true;
+            if (this.pendingYtCommand) {
+              const cmd = this.pendingYtCommand;
+              this.pendingYtCommand = null;
+              this.applyYouTubeState(cmd);
+            }
+            resolve(this.ytPlayer);
+          },
+          onStateChange: (ev) => {
+            const state = ev?.data;
+            if (state === 1 || state === 2 || state === 5) {
+              try {
+                const vd = this.ytPlayer?.getVideoData?.();
+                if (vd?.title) {
+                  this.onYtMetaResolved?.(this.loadedYtId, vd.title, vd.author || "");
+                }
+              } catch {}
+            }
+            if (performance.now() < this.ytSuppressUntil) return;
+            if (state === 1) {
+              const pos = Number(this.ytPlayer?.getCurrentTime?.() || 0);
+              this.onUserYtStateChange?.(true, pos);
+            } else if (state === 2) {
+              const pos = Number(this.ytPlayer?.getCurrentTime?.() || 0);
+              this.onUserYtStateChange?.(false, pos);
+            }
+          },
+          onError: (ev) => {
+            const code = Number(ev?.data || 150);
+            this.onYtEmbedError?.(code);
+          },
+        },
+      });
+    });
+  }
+
+  stopHtmlAudio() {
+    try {
+      this.audio.pause();
+      if (this.loadedAudioUrl) {
+        this.audio.removeAttribute("src");
+        this.audio.load();
+      }
+    } catch {}
+    this.loadedAudioUrl = "";
+  }
+
+  stopYouTube() {
+    this.pendingYtCommand = null;
+    this.loadedYtId = null;
+    if (this.ytPlayer && this.ytReady) {
+      this.ytSuppressUntil = performance.now() + 900;
+      try {
+        this.ytPlayer.stopVideo();
+      } catch {}
+    }
+  }
+
+  stopAll() {
+    this.activeSourceType = null;
+    this.stopHtmlAudio();
+    this.stopYouTube();
+  }
+
+  getCurrentPositionSec() {
+    if (this.activeSourceType === "YOUTUBE" && this.ytPlayer && this.ytReady) {
+      try {
+        return Math.max(0, Number(this.ytPlayer.getCurrentTime() || 0));
+      } catch {
+        return 0;
+      }
+    }
+    if (this.activeSourceType === "PREVIEW") {
+      return Math.max(0, Number(this.audio.currentTime || 0));
+    }
+    return 0;
+  }
+
+  sync({ track, isPlaying, targetPositionSec, muted }) {
+    if (!track) {
+      this.stopAll();
+      return;
+    }
+
+    if (track.sourceType === "YOUTUBE") {
+      this.activeSourceType = "YOUTUBE";
+      this.stopHtmlAudio();
+      const videoId = extractYouTubeVideoId(track.mediaRef);
+      if (!videoId) return;
+      const cmd = {
+        videoId,
+        isPlaying: Boolean(isPlaying),
+        positionSec: Math.max(0, Number(targetPositionSec || 0)),
+        muted: Boolean(muted),
+      };
+      if (!this.ytReady) {
+        this.pendingYtCommand = cmd;
+        this.ensureYtPlayer();
+      } else {
+        this.applyYouTubeState(cmd);
+      }
+      return;
+    }
+
+    // HTTPS Live Radio or 30-second Song Preview
+    this.activeSourceType = track.sourceType;
+    this.stopYouTube();
+    const url = String(track.mediaRef || "").trim();
+    if (!/^https:\/\//i.test(url)) return;
+
+    this.audio.muted = Boolean(muted);
+    if (this.loadedAudioUrl !== url) {
+      this.loadedAudioUrl = url;
+      this.audio.src = url;
+      if (track.sourceType === "PREVIEW" && targetPositionSec > 0.5) {
+        const startAt = Number(targetPositionSec);
+        this.audio.addEventListener(
+          "loadedmetadata",
+          () => {
+            try {
+              if (startAt < (this.audio.duration || 30)) {
+                this.audio.currentTime = startAt;
+              }
+            } catch {}
+          },
+          { once: true }
+        );
+      }
+    } else if (track.sourceType === "PREVIEW") {
+      const cur = Number(this.audio.currentTime || 0);
+      if (Math.abs(cur - targetPositionSec) > 2.5) {
+        try {
+          this.audio.currentTime = Math.max(0, targetPositionSec);
+        } catch {}
+      }
+    }
+
+    if (isPlaying) {
+      this.audio.play().catch(() => {});
+    } else {
+      this.audio.pause();
+    }
+  }
+
+  applyYouTubeState({ videoId, isPlaying, positionSec, muted }) {
+    if (!this.ytPlayer || !this.ytReady) return;
+    this.ytSuppressUntil = performance.now() + 950;
+    try {
+      if (muted) this.ytPlayer.mute();
+      else this.ytPlayer.unMute();
+
+      if (this.loadedYtId !== videoId) {
+        this.loadedYtId = videoId;
+        if (isPlaying) {
+          this.ytPlayer.loadVideoById({ videoId, startSeconds: positionSec });
+        } else {
+          this.ytPlayer.cueVideoById({ videoId, startSeconds: positionSec });
+        }
+        return;
+      }
+
+      const currentSec = Number(this.ytPlayer.getCurrentTime?.() || 0);
+      const durationSec = Number(this.ytPlayer.getDuration?.() || 0);
+      // Only seek non-live VODs when drift > 2.8 seconds
+      if (durationSec > 0 && Math.abs(currentSec - positionSec) > 2.8) {
+        this.ytPlayer.seekTo(positionSec, true);
+      }
+
+      const playerState = this.ytPlayer.getPlayerState?.();
+      if (isPlaying && playerState !== 1 && playerState !== 3) {
+        this.ytPlayer.playVideo();
+      } else if (!isPlaying && playerState === 1) {
+        this.ytPlayer.pauseVideo();
+      }
+    } catch {}
+  }
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 5500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveYouTubeTrackWeb(rawInput) {
+  const videoId = extractYouTubeVideoId(rawInput);
+  if (!videoId) return null;
+  const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const data = await fetchJsonWithTimeout(
+      `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
+      4500
+    );
+    return {
+      trackId: `trk_${Date.now()}_${randomHex(6)}`,
+      sourceType: "YOUTUBE",
+      title: String(data?.title || "YouTube Music Session").slice(0, 150),
+      artist: String(data?.author_name || "YouTube").slice(0, 110),
+      mediaRef: videoId,
+      thumbnailUrl: String(data?.thumbnail_url || thumb),
+    };
+  } catch {
+    return {
+      trackId: `trk_${Date.now()}_${randomHex(6)}`,
+      sourceType: "YOUTUBE",
+      title: "YouTube Music Session",
+      artist: "YouTube",
+      mediaRef: videoId,
+      thumbnailUrl: thumb,
+    };
+  }
+}
+
+async function searchRadioStationsWeb(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return CURATED_RADIO_STATIONS;
+
+  const isBangla = q.toLowerCase() === "bangla" || q.toLowerCase() === "bangladesh";
+  const mirrors = ["https://de1.api.radio-browser.info", "https://at1.api.radio-browser.info"];
+
+  for (const host of mirrors) {
+    try {
+      const paths = isBangla
+        ? [
+            `${host}/json/stations/search?countrycode=BD&hidebroken=true&order=clickcount&reverse=true&limit=20`,
+            `${host}/json/stations/search?name=bangla&hidebroken=true&order=clickcount&reverse=true&limit=16`,
+          ]
+        : [
+            `${host}/json/stations/search?name=${encodeURIComponent(q)}&hidebroken=true&order=clickcount&reverse=true&limit=24`,
+          ];
+
+      const batches = await Promise.all(paths.map((u) => fetchJsonWithTimeout(u, 6000).catch(() => [])));
+      const seenUrls = new Set();
+      const out = [];
+      for (const arr of batches) {
+        if (!Array.isArray(arr)) continue;
+        for (const st of arr) {
+          const streamUrl = String(st?.url_resolved || st?.url || "").trim();
+          if (!/^https:\/\//i.test(streamUrl) || seenUrls.has(streamUrl)) continue;
+          const codec = String(st?.codec || "").toUpperCase();
+          if (codec && !["MP3", "AAC", "AAC+", "OGG"].some((c) => codec.includes(c))) continue;
+          const name = String(st?.name || "").trim();
+          if (!name) continue;
+          seenUrls.add(streamUrl);
+
+          const country = String(st?.countrycode || "").trim();
+          const tags = String(st?.tags || "")
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .slice(0, 2)
+            .join(" · ");
+          const subParts = [country, tags || codec || "Live Radio"].filter(Boolean);
+          const favicon = String(st?.favicon || "").trim();
+
+          out.push({
+            trackId: `trk_${Date.now()}_${randomHex(5)}`,
+            sourceType: "RADIO",
+            title: name.slice(0, 140),
+            artist: subParts.join(" · ").slice(0, 110) || "24/7 Live Radio",
+            mediaRef: streamUrl,
+            thumbnailUrl: /^https:\/\//i.test(favicon) ? favicon : "",
+          });
+          if (out.length >= 22) break;
+        }
+      }
+      return out;
+    } catch {
+      // failover to next Radio Browser mirror
+    }
+  }
+  throw new Error("Radio directory temporarily unreachable");
+}
+
+function searchSongPreviewsJsonp(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return Promise.resolve([]);
+
+  return new Promise((resolve, reject) => {
+    const cbName = `__tsItunesCb_${Date.now()}_${randomHex(6)}`;
+    const script = document.createElement("script");
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        delete window[cbName];
+      } catch {
+        window[cbName] = undefined;
+      }
+      script.remove();
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Song search timed out"));
+    }, 6500);
+
+    window[cbName] = (payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      const items = Array.isArray(payload?.results) ? payload.results : [];
+      const tracks = [];
+      for (const item of items) {
+        const previewUrl = String(item?.previewUrl || "").trim();
+        const title = String(item?.trackName || "").trim();
+        if (!/^https:\/\//i.test(previewUrl) || !title) continue;
+        const artist = String(item?.artistName || "Unknown Artist").trim();
+        const art = String(item?.artworkUrl100 || "").trim();
+        tracks.push({
+          trackId: `trk_${item?.trackId || randomHex(6)}`,
+          sourceType: "PREVIEW",
+          title: title.slice(0, 140),
+          artist: `${artist} · 30s Preview`.slice(0, 110),
+          mediaRef: previewUrl,
+          thumbnailUrl: /^https:\/\//i.test(art) ? art : "",
+        });
+      }
+      resolve(tracks);
+    };
+
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(new Error("Song preview directory unreachable"));
+    };
+
+    script.src = `https://itunes.apple.com/search?term=${encodeURIComponent(
+      q
+    )}&media=music&entity=song&limit=18&callback=${cbName}`;
+    script.async = true;
+    document.head.appendChild(script);
+  });
 }
 
 // ============================================================================
@@ -1041,6 +1602,54 @@ let lastStrokeEmitMs = 0;
 let activeAmbientSound = "NONE";
 let isAmbientMutedLocally = false;
 
+let sharedMusic = {
+  activeTrack: null,
+  isPlaying: false,
+  anchorPositionSec: 0,
+  anchorEpochMs: 0,
+  initiatedByMe: false,
+  hasJoinedListening: false,
+  peerListening: false,
+  inviteDismissedForTrackId: null,
+  isLocallyMuted: false,
+  isExpanded: false,
+  embedErrorCode: null,
+};
+
+let activeMusicDeckTab = "youtube";
+let selectedRadioQuickTag = "";
+let radioResultsCache = CURATED_RADIO_STATIONS;
+let songResultsCache = [];
+let isMusicSearching = false;
+
+const musicController = new WebMusicController({
+  onUserYtStateChange: (playing, posSec) => handleLocalYouTubeStateChange(playing, posSec),
+  onYtEmbedError: (code) => {
+    sharedMusic.embedErrorCode = code;
+    sharedMusic.isPlaying = false;
+    refreshAmbientDucking();
+    renderNowPlayingBar();
+  },
+  onYtMetaResolved: (videoId, title, author) => {
+    const cur = sharedMusic.activeTrack;
+    if (!cur || cur.sourceType !== "YOUTUBE" || cur.mediaRef !== videoId) return;
+    if (cur.title === "YouTube Music Session" && title) {
+      cur.title = String(title).slice(0, 150);
+      if (author) cur.artist = String(author).slice(0, 110);
+      renderNowPlayingBar();
+    }
+  },
+  onPreviewEnded: () => {
+    if (sharedMusic.activeTrack?.sourceType === "PREVIEW") {
+      sharedMusic.isPlaying = false;
+      sharedMusic.anchorPositionSec = 0;
+      sharedMusic.anchorEpochMs = Date.now();
+      refreshAmbientDucking();
+      renderNowPlayingBar();
+    }
+  },
+});
+
 let searchSeconds = 0;
 let chatSeconds = 0;
 let clockInterval = null;
@@ -1085,6 +1694,23 @@ function savePrefs() {
   localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
 }
 
+function resetSharedMusicState() {
+  musicController.stopAll();
+  sharedMusic = {
+    activeTrack: null,
+    isPlaying: false,
+    anchorPositionSec: 0,
+    anchorEpochMs: 0,
+    initiatedByMe: false,
+    hasJoinedListening: false,
+    peerListening: false,
+    inviteDismissedForTrackId: null,
+    isLocallyMuted: false,
+    isExpanded: false,
+    embedErrorCode: null,
+  };
+}
+
 function resetRitualsMemory() {
   activeBlindCards = [];
   activeTrustCapsules = [];
@@ -1098,8 +1724,10 @@ function resetRitualsMemory() {
   drawingStroke = null;
   activeAmbientSound = "NONE";
   isAmbientMutedLocally = false;
-  ambientAudio.update("NONE", false);
+  resetSharedMusicState();
+  ambientAudio.update("NONE", false, false);
   closeAllRitualSheets();
+  renderNowPlayingBar();
   syncAmbientControls();
   syncSketchIndicators();
 }
@@ -1110,6 +1738,7 @@ function closeAllRitualSheets() {
   document.getElementById("trustCapsuleModal")?.classList.add("hidden");
   document.getElementById("sketchpadModal")?.classList.add("hidden");
   document.getElementById("ambientModal")?.classList.add("hidden");
+  document.getElementById("musicDeckModal")?.classList.add("hidden");
 }
 
 function randomReturnCode() {
@@ -1689,7 +2318,7 @@ async function handleDecryptedRoomPacket(pkt) {
   } else if (pkt.type === "AMBIENT_SYNC") {
     const sound = AMBIENT_SOUNDS[pkt.sound] ? pkt.sound : "NONE";
     activeAmbientSound = sound;
-    const running = ambientAudio.update(sound, isAmbientMutedLocally);
+    const running = ambientAudio.update(sound, isAmbientMutedLocally, isSharedMusicAudible());
     syncAmbientControls();
     updateChatHeaderStatus();
     if (sound === "NONE") {
@@ -1698,6 +2327,15 @@ async function handleDecryptedRoomPacket(pkt) {
       showToast(`Stranger tuned to ${AMBIENT_SOUNDS[sound].title} — tap sound icon to listen`);
     } else {
       showToast(`Stranger tuned the room to ${AMBIENT_SOUNDS[sound].title}`);
+    }
+  } else if (pkt.type === "MUSIC_SYNC") {
+    handleIncomingMusicSync(pkt);
+  } else if (pkt.type === "MUSIC_JOIN") {
+    sharedMusic.peerListening = pkt.joined !== false;
+    renderNowPlayingBar();
+    syncMusicTrayIndicators();
+    if (sharedMusic.peerListening && sharedMusic.activeTrack) {
+      showToast("Stranger tuned in — listening together");
     }
   } else if (pkt.type === "LEAVE") {
     finishSession(false);
@@ -2022,7 +2660,7 @@ async function selectAmbientSound(soundKey) {
   ambientAudio.unlock();
   activeAmbientSound = soundKey;
   isAmbientMutedLocally = false;
-  ambientAudio.update(soundKey, false);
+  ambientAudio.update(soundKey, false, isSharedMusicAudible());
   syncAmbientControls();
   updateChatHeaderStatus();
   document.getElementById("ambientModal").classList.add("hidden");
@@ -2048,16 +2686,314 @@ function toggleLocalAmbientMute() {
   }
   // If browser audio context was suspended on peer sync, first tap resumes without muting
   if (ambientAudio.ctx && ambientAudio.ctx.state !== "running" && !isAmbientMutedLocally) {
-    ambientAudio.update(activeAmbientSound, false);
+    ambientAudio.update(activeAmbientSound, false, isSharedMusicAudible());
     syncAmbientControls();
     updateChatHeaderStatus();
     return;
   }
   isAmbientMutedLocally = !isAmbientMutedLocally;
-  ambientAudio.update(activeAmbientSound, isAmbientMutedLocally);
+  ambientAudio.update(activeAmbientSound, isAmbientMutedLocally, isSharedMusicAudible());
   syncAmbientControls();
   updateChatHeaderStatus();
   renderAmbientModal();
+}
+
+// --- Shared Listening Room Co-DJ Actions & Sync ---
+
+function estimatedMusicPositionSec(nowMs = Date.now()) {
+  const track = sharedMusic.activeTrack;
+  if (!track || track.sourceType === "RADIO") return 0;
+  if (!sharedMusic.isPlaying || sharedMusic.anchorEpochMs <= 0) {
+    return Math.max(0, Number(sharedMusic.anchorPositionSec || 0));
+  }
+  const delta = Math.max(0, nowMs - sharedMusic.anchorEpochMs) / 1000;
+  return Math.max(0, Number(sharedMusic.anchorPositionSec || 0) + delta);
+}
+
+function isSharedMusicAudible() {
+  return Boolean(
+    sharedMusic.activeTrack &&
+      sharedMusic.hasJoinedListening &&
+      sharedMusic.isPlaying &&
+      !sharedMusic.isLocallyMuted
+  );
+}
+
+function refreshAmbientDucking() {
+  if (activeAmbientSound !== "NONE") {
+    ambientAudio.update(activeAmbientSound, isAmbientMutedLocally, isSharedMusicAudible());
+  }
+}
+
+function syncLocalMediaController() {
+  if (!sharedMusic.activeTrack || !sharedMusic.hasJoinedListening) {
+    musicController.stopAll();
+    refreshAmbientDucking();
+    return;
+  }
+  musicController.sync({
+    track: sharedMusic.activeTrack,
+    isPlaying: sharedMusic.isPlaying,
+    targetPositionSec: estimatedMusicPositionSec(),
+    muted: sharedMusic.isLocallyMuted,
+  });
+  refreshAmbientDucking();
+}
+
+async function publishMusicSync(action, track, isPlaying, positionSec) {
+  if (!activeRoom) return false;
+  const payload = {
+    type: "MUSIC_SYNC",
+    senderId: prefs.anonId,
+    action,
+    isPlaying: Boolean(isPlaying),
+    positionSec: Math.max(0, Number(positionSec || 0)),
+    updatedAtMs: Date.now(),
+  };
+  if (track) {
+    payload.track = {
+      trackId: track.trackId,
+      sourceType: track.sourceType,
+      title: track.title,
+      artist: track.artist,
+      mediaRef: track.mediaRef,
+      thumbnailUrl: resolveTrackThumbUrl(track),
+    };
+  }
+  return publishRoomEncrypted(payload);
+}
+
+async function cueSharedTrack(rawTrack, emitVaultCard = true) {
+  if (!activeRoom || !rawTrack?.mediaRef) return;
+  const cleanTrack = {
+    trackId: rawTrack.trackId || `trk_${Date.now()}_${randomHex(6)}`,
+    sourceType: ["YOUTUBE", "RADIO", "PREVIEW"].includes(rawTrack.sourceType)
+      ? rawTrack.sourceType
+      : "YOUTUBE",
+    title: String(rawTrack.title || "Shared Track").slice(0, 150),
+    artist: String(rawTrack.artist || "").slice(0, 110),
+    mediaRef: String(rawTrack.mediaRef).trim(),
+    thumbnailUrl: resolveTrackThumbUrl(rawTrack),
+  };
+
+  const wasJoined = sharedMusic.hasJoinedListening;
+  sharedMusic.activeTrack = cleanTrack;
+  sharedMusic.isPlaying = true;
+  sharedMusic.anchorPositionSec = 0;
+  sharedMusic.anchorEpochMs = Date.now();
+  sharedMusic.initiatedByMe = true;
+  sharedMusic.hasJoinedListening = true;
+  sharedMusic.inviteDismissedForTrackId = null;
+  sharedMusic.embedErrorCode = null;
+  if (cleanTrack.sourceType !== "YOUTUBE") {
+    sharedMusic.isExpanded = false;
+  }
+
+  document.getElementById("musicDeckModal")?.classList.add("hidden");
+  document.getElementById("icebreakerModal")?.classList.add("hidden");
+
+  syncLocalMediaController();
+  renderNowPlayingBar();
+  syncMusicTrayIndicators();
+  syncSketchIndicators();
+
+  await publishMusicSync("CUE", cleanTrack, true, 0);
+  if (!wasJoined) {
+    await publishRoomEncrypted({
+      type: "MUSIC_JOIN",
+      senderId: prefs.anonId,
+      joined: true,
+    });
+  }
+
+  if (emitVaultCard) {
+    const encoded = JSON.stringify(cleanTrack);
+    await sendChatMessage(encoded, "SHARED_TRACK");
+  }
+}
+
+async function joinSharedListening() {
+  if (!activeRoom || !sharedMusic.activeTrack) return;
+  sharedMusic.hasJoinedListening = true;
+  sharedMusic.inviteDismissedForTrackId = null;
+  sharedMusic.embedErrorCode = null;
+
+  syncLocalMediaController();
+  renderNowPlayingBar();
+  syncMusicTrayIndicators();
+  syncSketchIndicators();
+
+  await publishRoomEncrypted({
+    type: "MUSIC_JOIN",
+    senderId: prefs.anonId,
+    joined: true,
+  });
+}
+
+function dismissMusicInvite() {
+  if (!sharedMusic.activeTrack) return;
+  sharedMusic.inviteDismissedForTrackId = sharedMusic.activeTrack.trackId;
+  renderNowPlayingBar();
+}
+
+async function toggleSharedMusicPlayPause() {
+  if (!activeRoom || !sharedMusic.activeTrack) return;
+  if (!sharedMusic.hasJoinedListening) {
+    await joinSharedListening();
+    return;
+  }
+  const livePos =
+    musicController.getCurrentPositionSec() || estimatedMusicPositionSec();
+  const nextPlaying = !sharedMusic.isPlaying;
+  sharedMusic.isPlaying = nextPlaying;
+  sharedMusic.anchorPositionSec = sharedMusic.activeTrack.sourceType === "RADIO" ? 0 : livePos;
+  sharedMusic.anchorEpochMs = Date.now();
+
+  syncLocalMediaController();
+  renderNowPlayingBar();
+
+  await publishMusicSync(
+    nextPlaying ? "PLAY" : "PAUSE",
+    sharedMusic.activeTrack,
+    nextPlaying,
+    sharedMusic.anchorPositionSec
+  );
+}
+
+async function handleLocalYouTubeStateChange(playing, currentPosSec) {
+  if (!activeRoom || !sharedMusic.activeTrack || !sharedMusic.hasJoinedListening) return;
+  if (sharedMusic.activeTrack.sourceType !== "YOUTUBE") return;
+
+  const prevPlaying = sharedMusic.isPlaying;
+  const expectedPos = estimatedMusicPositionSec();
+  const posJump = Math.abs(currentPosSec - expectedPos) > 2.8;
+  if (prevPlaying === playing && !posJump) return;
+
+  sharedMusic.isPlaying = playing;
+  sharedMusic.anchorPositionSec = Math.max(0, Number(currentPosSec || 0));
+  sharedMusic.anchorEpochMs = Date.now();
+  refreshAmbientDucking();
+  renderNowPlayingBar();
+
+  const action = prevPlaying !== playing ? (playing ? "PLAY" : "PAUSE") : "SEEK";
+  await publishMusicSync(action, sharedMusic.activeTrack, playing, sharedMusic.anchorPositionSec);
+}
+
+function toggleLocalMusicMute() {
+  if (!sharedMusic.activeTrack) return;
+  sharedMusic.isLocallyMuted = !sharedMusic.isLocallyMuted;
+  syncLocalMediaController();
+  renderNowPlayingBar();
+}
+
+function toggleMusicVideoExpanded() {
+  if (sharedMusic.activeTrack?.sourceType !== "YOUTUBE") return;
+  sharedMusic.isExpanded = !sharedMusic.isExpanded;
+  renderNowPlayingBar();
+}
+
+async function stopSharedMusic(broadcast = true) {
+  const hadTrack = Boolean(sharedMusic.activeTrack);
+  musicController.stopAll();
+  sharedMusic.activeTrack = null;
+  sharedMusic.isPlaying = false;
+  sharedMusic.anchorPositionSec = 0;
+  sharedMusic.anchorEpochMs = 0;
+  sharedMusic.isExpanded = false;
+  sharedMusic.embedErrorCode = null;
+  sharedMusic.inviteDismissedForTrackId = null;
+
+  refreshAmbientDucking();
+  renderNowPlayingBar();
+  syncMusicTrayIndicators();
+  syncSketchIndicators();
+
+  if (broadcast && hadTrack && activeRoom) {
+    await publishMusicSync("STOP", null, false, 0);
+  }
+}
+
+function handleIncomingMusicSync(pkt) {
+  const action = String(pkt.action || "CUE").toUpperCase();
+  if (action === "STOP") {
+    stopSharedMusic(false);
+    showToast("Stranger ended the listening session");
+    return;
+  }
+
+  let parsedTrack = sharedMusic.activeTrack;
+  if (pkt.track && pkt.track.mediaRef && pkt.track.title) {
+    const src = ["YOUTUBE", "RADIO", "PREVIEW"].includes(pkt.track.sourceType)
+      ? pkt.track.sourceType
+      : "YOUTUBE";
+    parsedTrack = {
+      trackId: String(pkt.track.trackId || `trk_${Date.now()}`),
+      sourceType: src,
+      title: String(pkt.track.title).slice(0, 150),
+      artist: String(pkt.track.artist || "").slice(0, 110),
+      mediaRef: String(pkt.track.mediaRef).trim(),
+      thumbnailUrl: String(pkt.track.thumbnailUrl || ""),
+    };
+    parsedTrack.thumbnailUrl = resolveTrackThumbUrl(parsedTrack);
+  }
+  if (!parsedTrack) return;
+
+  const isNewTrack = sharedMusic.activeTrack?.trackId !== parsedTrack.trackId;
+  const senderUpdatedMs = Number(pkt.updatedAtMs || 0);
+  const now = Date.now();
+  // Compensate only reasonable network transit (0..4s) to avoid device clock skew jumps
+  const transitSec =
+    senderUpdatedMs > 0 && now >= senderUpdatedMs && now - senderUpdatedMs <= 4000
+      ? (now - senderUpdatedMs) / 1000
+      : 0;
+  const basePos = Math.max(0, Number(pkt.positionSec || 0));
+  const syncedPos =
+    parsedTrack.sourceType === "RADIO"
+      ? 0
+      : pkt.isPlaying
+      ? basePos + transitSec
+      : basePos;
+
+  sharedMusic.activeTrack = parsedTrack;
+  sharedMusic.isPlaying = Boolean(pkt.isPlaying);
+  sharedMusic.anchorPositionSec = syncedPos;
+  sharedMusic.anchorEpochMs = now;
+  sharedMusic.peerListening = true;
+  if (isNewTrack) {
+    sharedMusic.initiatedByMe = false;
+    sharedMusic.embedErrorCode = null;
+    sharedMusic.inviteDismissedForTrackId = null;
+    if (parsedTrack.sourceType !== "YOUTUBE") {
+      sharedMusic.isExpanded = false;
+    }
+  }
+
+  if (sharedMusic.hasJoinedListening) {
+    syncLocalMediaController();
+  }
+  renderNowPlayingBar();
+  syncMusicTrayIndicators();
+  syncSketchIndicators();
+}
+
+function openMusicDeckModal(initialTab = null) {
+  document.getElementById("icebreakerModal")?.classList.add("hidden");
+  if (initialTab) activeMusicDeckTab = initialTab;
+  setMusicSearchError(null);
+  renderMusicDeckModal();
+  document.getElementById("musicDeckModal")?.classList.remove("hidden");
+}
+
+function setMusicSearchError(msg) {
+  const box = document.getElementById("musicSearchErrorBox");
+  if (!box) return;
+  if (!msg) {
+    box.classList.add("hidden");
+    box.textContent = "";
+  } else {
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
 }
 
 async function sendChatMessage(overrideText = null, kind = "TEXT") {
@@ -2371,6 +3307,9 @@ function startChatClock() {
   clockInterval = setInterval(() => {
     chatSeconds += 1;
     updateChatHeaderStatus();
+    if (sharedMusic.activeTrack && sharedMusic.hasJoinedListening) {
+      updateNowPlayingSublineOnly();
+    }
   }, 1000);
 }
 
@@ -2413,8 +3352,162 @@ function syncAmbientControls() {
   }
 }
 
+function syncMusicTrayIndicators() {
+  const track = sharedMusic.activeTrack;
+  const dot = document.getElementById("trayMusicLiveDot");
+  const sub = document.getElementById("trayMusicSubtitle");
+  const act = document.getElementById("trayMusicAction");
+  if (!dot || !sub || !act) return;
+
+  const isActive = Boolean(track);
+  dot.classList.toggle("hidden", !isActive);
+  if (!track) {
+    sub.textContent = "Listen to YouTube, 24/7 radio, or song previews together free";
+    act.textContent = "Play";
+  } else if (!sharedMusic.hasJoinedListening) {
+    sub.textContent = `Stranger queued: ${track.title}`;
+    act.textContent = "Join";
+  } else {
+    const count = sharedMusic.peerListening ? "2 listening" : "1 listening";
+    sub.textContent = `${count} · ${track.title}`;
+    act.textContent = "Deck";
+  }
+}
+
+function bindThumbImg(imgEl, glyphEl, url) {
+  if (!imgEl || !glyphEl) return;
+  if (url && /^https:\/\//i.test(url)) {
+    if (imgEl.dataset.loadedSrc !== url) {
+      imgEl.dataset.loadedSrc = url;
+      imgEl.src = url;
+    }
+    imgEl.classList.remove("hidden");
+    glyphEl.classList.add("hidden");
+    imgEl.onerror = () => {
+      imgEl.classList.add("hidden");
+      glyphEl.classList.remove("hidden");
+    };
+  } else {
+    imgEl.classList.add("hidden");
+    glyphEl.classList.remove("hidden");
+  }
+}
+
+function buildNowPlayingSubText() {
+  const track = sharedMusic.activeTrack;
+  if (!track) return "";
+  const listeners = sharedMusic.peerListening ? "2 listening" : "1 listening";
+  const timePart =
+    track.sourceType === "RADIO"
+      ? sharedMusic.isPlaying
+        ? "LIVE"
+        : "Paused"
+      : sharedMusic.isPlaying
+      ? formatDuration(Math.floor(estimatedMusicPositionSec()))
+      : `Paused · ${formatDuration(Math.floor(estimatedMusicPositionSec()))}`;
+  const srcPart = sourceShortLabel(track.sourceType);
+  return `${listeners} · ${timePart} · ${srcPart}`;
+}
+
+function updateNowPlayingSublineOnly() {
+  const subEl = document.getElementById("npSubText");
+  if (subEl && sharedMusic.activeTrack) {
+    subEl.textContent = buildNowPlayingSubText();
+  }
+}
+
+function renderNowPlayingBar() {
+  const bar = document.getElementById("nowPlayingBar");
+  const inviteRow = document.getElementById("npInviteRow");
+  const activeWrap = document.getElementById("npActiveWrap");
+  if (!bar || !inviteRow || !activeWrap) return;
+
+  const track = sharedMusic.activeTrack;
+  if (!track || !activeRoom) {
+    bar.classList.add("hidden");
+    bar.classList.remove("expanded");
+    return;
+  }
+
+  const thumbUrl = resolveTrackThumbUrl(track);
+
+  // Mode A: One-tap consent invite strip when stranger starts music first
+  if (!sharedMusic.hasJoinedListening) {
+    if (sharedMusic.inviteDismissedForTrackId === track.trackId) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden", "expanded");
+    inviteRow.classList.remove("hidden");
+    activeWrap.classList.add("hidden");
+
+    document.getElementById("npInviteTag").textContent = `STRANGER PUT ON ${sourceShortLabel(
+      track.sourceType
+    ).toUpperCase()}`;
+    document.getElementById("npInviteTitle").textContent = track.title;
+    document.getElementById("npInviteSub").textContent = track.artist
+      ? `${track.artist} · Tap Join to listen together`
+      : "Tap Join once to listen & DJ together";
+    bindThumbImg(
+      document.getElementById("npInviteThumbImg"),
+      document.getElementById("npInviteGlyph"),
+      thumbUrl
+    );
+    return;
+  }
+
+  // Mode B: Active Co-DJ strip (keeps #ytPlayerHost mounted inside visible 16:9 viewport!)
+  bar.classList.remove("hidden");
+  const isYt = track.sourceType === "YOUTUBE";
+  bar.classList.toggle("expanded", Boolean(isYt && sharedMusic.isExpanded));
+  inviteRow.classList.add("hidden");
+  activeWrap.classList.remove("hidden");
+
+  document.getElementById("ytEmbedWrap").classList.toggle("hidden", !isYt);
+  document.getElementById("npAudioThumbBox").classList.toggle("hidden", isYt);
+  if (!isYt) {
+    bindThumbImg(
+      document.getElementById("npAudioThumbImg"),
+      document.getElementById("npAudioGlyph"),
+      thumbUrl
+    );
+  }
+
+  document.getElementById("npPeerDot").classList.toggle(
+    "connected",
+    Boolean(sharedMusic.isPlaying)
+  );
+  document.getElementById("npTitleText").textContent = track.title;
+  document.getElementById("npSubText").textContent = buildNowPlayingSubText();
+
+  document.getElementById("npIconPlay").classList.toggle("hidden", Boolean(sharedMusic.isPlaying));
+  document.getElementById("npIconPause").classList.toggle("hidden", !sharedMusic.isPlaying);
+
+  document.getElementById("npIconUnmuted").classList.toggle(
+    "hidden",
+    Boolean(sharedMusic.isLocallyMuted)
+  );
+  document.getElementById("npIconMuted").classList.toggle("hidden", !sharedMusic.isLocallyMuted);
+  document
+    .getElementById("npMuteBtn")
+    .classList.toggle("active-accent", Boolean(sharedMusic.isLocallyMuted));
+
+  const expandBtn = document.getElementById("npExpandBtn");
+  expandBtn.classList.toggle("hidden", !isYt);
+  document.getElementById("npIconExpand").classList.toggle("hidden", Boolean(sharedMusic.isExpanded));
+  document.getElementById("npIconCollapse").classList.toggle("hidden", !sharedMusic.isExpanded);
+
+  const errRow = document.getElementById("npEmbedErrorRow");
+  const hasEmbedErr = isYt && sharedMusic.embedErrorCode !== null;
+  errRow.classList.toggle("hidden", !hasEmbedErr);
+  if (hasEmbedErr) {
+    document.getElementById("npOpenExternalLink").href = resolveTrackExternalUrl(track);
+  }
+}
+
 function syncSketchIndicators() {
-  document.getElementById("plusSketchDot")?.classList.toggle("hidden", !peerSketchOpen);
+  const showPlusDot = Boolean(peerSketchOpen || sharedMusic.activeTrack);
+  document.getElementById("plusSketchDot")?.classList.toggle("hidden", !showPlusDot);
   document.getElementById("traySketchLiveDot")?.classList.toggle("hidden", !peerSketchOpen);
   const traySub = document.getElementById("traySketchSubtitle");
   if (traySub) {
@@ -2683,7 +3776,100 @@ function buildPinnedNapkinNode(rawJson) {
   return box;
 }
 
-function buildMessageDomNode(msg) {
+function buildSharedTrackCardNode(rawJson, inLiveChat) {
+  let track;
+  try {
+    track = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!track?.title || !track?.mediaRef) return null;
+  const cleanTrack = {
+    trackId: String(track.trackId || `trk_saved_${randomHex(4)}`),
+    sourceType: ["YOUTUBE", "RADIO", "PREVIEW"].includes(track.sourceType)
+      ? track.sourceType
+      : "YOUTUBE",
+    title: String(track.title),
+    artist: String(track.artist || ""),
+    mediaRef: String(track.mediaRef),
+    thumbnailUrl: String(track.thumbnailUrl || ""),
+  };
+  const thumbUrl = resolveTrackThumbUrl(cleanTrack);
+  const extUrl = resolveTrackExternalUrl(cleanTrack);
+
+  const card = document.createElement("div");
+  card.className = "shared-track-card";
+
+  const head = document.createElement("div");
+  head.className = "ritual-card-head";
+  const tag = document.createElement("span");
+  tag.className = "ritual-tag";
+  tag.textContent = `SHARED ${sourceShortLabel(cleanTrack.sourceType).toUpperCase()}`;
+  const note = document.createElement("span");
+  note.className = "mono-note";
+  note.textContent = "STREAM ONLY";
+  head.append(tag, note);
+
+  const body = document.createElement("div");
+  body.className = "shared-track-body";
+
+  const thumbBox = document.createElement("div");
+  thumbBox.className = "shared-track-thumb";
+  const img = document.createElement("img");
+  img.className = "np-thumb-img hidden";
+  img.alt = "";
+  const glyph = document.createElement("span");
+  glyph.className = "np-glyph";
+  glyph.textContent = "♫";
+  thumbBox.append(img, glyph);
+  bindThumbImg(img, glyph, thumbUrl);
+
+  const meta = document.createElement("div");
+  meta.className = "np-meta-col";
+  const titleEl = document.createElement("strong");
+  titleEl.className = "row-title";
+  titleEl.textContent = cleanTrack.title;
+  const artistEl = document.createElement("small");
+  artistEl.className = "block-muted";
+  artistEl.textContent = cleanTrack.artist || sourceShortLabel(cleanTrack.sourceType);
+  meta.append(titleEl, artistEl);
+
+  body.append(thumbBox, meta);
+
+  const actions = document.createElement("div");
+  actions.className = "shared-track-actions";
+
+  if (inLiveChat && activeRoom) {
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "outline-btn-sm";
+    const isCurrent = sharedMusic.activeTrack?.mediaRef === cleanTrack.mediaRef;
+    playBtn.textContent =
+      isCurrent && !sharedMusic.hasJoinedListening ? "Join room" : "Play together";
+    playBtn.onclick = () => {
+      if (sharedMusic.activeTrack?.mediaRef === cleanTrack.mediaRef && !sharedMusic.hasJoinedListening) {
+        joinSharedListening();
+      } else {
+        cueSharedTrack(cleanTrack, false);
+      }
+    };
+    actions.appendChild(playBtn);
+  }
+
+  const extLink = document.createElement("a");
+  extLink.className = "shared-track-link";
+  extLink.href = extUrl;
+  extLink.target = "_blank";
+  extLink.rel = "noopener noreferrer";
+  extLink.textContent =
+    cleanTrack.sourceType === "YOUTUBE" ? "Open on YouTube ↗" : "Open stream ↗";
+  actions.appendChild(extLink);
+
+  card.append(head, body, actions);
+  return card;
+}
+
+function buildMessageDomNode(msg, inLiveChat = true) {
   if (msg.kind === "BLIND_CARD") {
     const node = buildRevealedBlindCardNode(msg.text);
     if (node) return node;
@@ -2692,6 +3878,9 @@ function buildMessageDomNode(msg) {
     if (node) return node;
   } else if (msg.kind === "NAPKIN_SKETCH") {
     const node = buildPinnedNapkinNode(msg.text);
+    if (node) return node;
+  } else if (msg.kind === "SHARED_TRACK") {
+    const node = buildSharedTrackCardNode(msg.text, inLiveChat);
     if (node) return node;
   }
 
@@ -2726,11 +3915,11 @@ function renderMessageNodes(container, messages, includeIntroBanner) {
     const sys = document.createElement("div");
     sys.className = "sys-note";
     sys.textContent =
-      "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.";
+      "Connected anonymously. Tap + to listen to music together, play blind cards, sketch live, or tune soundscapes.";
     container.appendChild(sys);
   }
   for (const msg of messages) {
-    container.appendChild(buildMessageDomNode(msg));
+    container.appendChild(buildMessageDomNode(msg, includeIntroBanner));
   }
 }
 
@@ -2741,7 +3930,7 @@ function renderChatMessages() {
   const sys = document.createElement("div");
   sys.className = "sys-note";
   sys.textContent =
-    "Connected anonymously. Tap + for blind cards, live napkin sketch, soundscapes, or starter prompts.";
+    "Connected anonymously. Tap + to listen to music together, play blind cards, sketch live, or tune soundscapes.";
   list.appendChild(sys);
 
   // Merge live messages + unrevealed blind cards + locked trust capsules chronologically
@@ -3009,6 +4198,7 @@ function renderIcebreakerModal() {
   const inChat = Boolean(activeRoom);
   document.getElementById("ritualsTraySection").classList.toggle("hidden", !inChat);
   document.getElementById("closeIcebreakerModalBtn").classList.toggle("hidden", inChat);
+  syncMusicTrayIndicators();
   syncSketchIndicators();
   syncAmbientControls();
 
@@ -3105,6 +4295,172 @@ function renderReportReasons() {
       renderReportReasons();
     };
     list.appendChild(btn);
+  }
+}
+
+function buildDeckTrackRow(track, actionLabel = "Play") {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "deck-track-item";
+
+  const left = document.createElement("div");
+  left.className = "deck-track-left";
+
+  const thumbBox = document.createElement("div");
+  thumbBox.className = "np-thumb-chip";
+  const img = document.createElement("img");
+  img.className = "np-thumb-img hidden";
+  img.alt = "";
+  const glyph = document.createElement("span");
+  glyph.className = "np-glyph";
+  glyph.textContent = "♫";
+  thumbBox.append(img, glyph);
+  bindThumbImg(img, glyph, resolveTrackThumbUrl(track));
+
+  const textCol = document.createElement("div");
+  textCol.className = "deck-track-text";
+  const titleEl = document.createElement("strong");
+  titleEl.className = "np-title-line";
+  const isActive = sharedMusic.activeTrack?.mediaRef === track.mediaRef;
+  if (isActive) titleEl.style.color = "var(--accent)";
+  titleEl.textContent = track.title;
+  const subEl = document.createElement("small");
+  subEl.className = "np-sub-line";
+  subEl.textContent = track.artist || sourceShortLabel(track.sourceType);
+  textCol.append(titleEl, subEl);
+
+  left.append(thumbBox, textCol);
+
+  const right = document.createElement("span");
+  right.className = "mono-accent";
+  if (isActive) {
+    right.style.color = "var(--live)";
+    right.textContent = "LIVE";
+  } else {
+    right.textContent = actionLabel;
+  }
+
+  btn.append(left, right);
+  btn.onclick = () => cueSharedTrack(track, true);
+  return btn;
+}
+
+function renderTrackListContainer(container, items, emptyTitle, emptySubtitle, actionLabel = "Play") {
+  container.replaceChildren();
+  if (isMusicSearching) {
+    const loading = document.createElement("div");
+    loading.className = "empty-state";
+    const s = document.createElement("small");
+    s.className = "muted";
+    s.textContent = "Searching live directory…";
+    loading.appendChild(s);
+    container.appendChild(loading);
+    return;
+  }
+  if (!items || items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const t = document.createElement("strong");
+    t.textContent = emptyTitle;
+    const d = document.createElement("small");
+    d.className = "muted";
+    d.textContent = emptySubtitle;
+    empty.append(t, d);
+    container.appendChild(empty);
+    return;
+  }
+  for (const track of items) {
+    container.appendChild(buildDeckTrackRow(track, actionLabel));
+  }
+}
+
+function renderMusicDeckModal() {
+  document.querySelectorAll("#musicDeckTabs .seg-btn").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.mtab === activeMusicDeckTab);
+  });
+  document
+    .getElementById("musicTabYoutube")
+    .classList.toggle("hidden", activeMusicDeckTab !== "youtube");
+  document
+    .getElementById("musicTabRadio")
+    .classList.toggle("hidden", activeMusicDeckTab !== "radio");
+  document
+    .getElementById("musicTabSongs")
+    .classList.toggle("hidden", activeMusicDeckTab !== "songs");
+
+  // Tab 1: YouTube curated mixes
+  renderTrackListContainer(
+    document.getElementById("curatedYtList"),
+    CURATED_YOUTUBE_MIXES,
+    "No mixes",
+    "Paste any YouTube URL above",
+    "Cue"
+  );
+
+  // Tab 2: Live Radio quick tags + station results
+  const tagStrip = document.getElementById("radioQuickTags");
+  tagStrip.replaceChildren();
+  for (const tag of RADIO_QUICK_TAGS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `quick-tag-btn ${selectedRadioQuickTag === tag ? "selected" : ""}`;
+    chip.textContent = tag;
+    chip.onclick = () => {
+      selectedRadioQuickTag = tag;
+      document.getElementById("radioSearchInput").value = tag;
+      runRadioDirectorySearch(tag);
+    };
+    tagStrip.appendChild(chip);
+  }
+  renderTrackListContainer(
+    document.getElementById("radioResultsList"),
+    radioResultsCache,
+    "No HTTPS live stations found",
+    "Try Bangla, Lofi, Jazz, or Indie",
+    "Tune"
+  );
+
+  // Tab 3: Song Previews
+  renderTrackListContainer(
+    document.getElementById("songResultsList"),
+    songResultsCache,
+    "Search any song or artist",
+    "Streams official 30-second previews together with zero signup",
+    "Play"
+  );
+}
+
+async function runRadioDirectorySearch(query) {
+  setMusicSearchError(null);
+  isMusicSearching = true;
+  renderMusicDeckModal();
+  try {
+    radioResultsCache = await searchRadioStationsWeb(query);
+  } catch (err) {
+    setMusicSearchError(err?.message || "Could not reach radio directory. Showing curated stations.");
+    radioResultsCache = CURATED_RADIO_STATIONS;
+  } finally {
+    isMusicSearching = false;
+    renderMusicDeckModal();
+  }
+}
+
+async function runSongPreviewSearch(query) {
+  const q = String(query || "").trim();
+  if (!q) {
+    setMusicSearchError("Type a song or artist name first");
+    return;
+  }
+  setMusicSearchError(null);
+  isMusicSearching = true;
+  renderMusicDeckModal();
+  try {
+    songResultsCache = await searchSongPreviewsJsonp(q);
+  } catch (err) {
+    setMusicSearchError(err?.message || "Song preview search unavailable right now.");
+  } finally {
+    isMusicSearching = false;
+    renderMusicDeckModal();
   }
 }
 
@@ -3404,6 +4760,66 @@ document.getElementById("openAmbientBtn").onclick = () => openAmbientModal();
 document.getElementById("closeAmbientModalBtn").onclick = () =>
   document.getElementById("ambientModal").classList.add("hidden");
 document.getElementById("ambientLocalMuteBtn").onclick = () => toggleLocalAmbientMute();
+
+// Shared Listening Room (Now Playing Bar + 3-Tab Music Deck)
+document.getElementById("openMusicDeckBtn").onclick = () => openMusicDeckModal();
+document.getElementById("closeMusicDeckModalBtn").onclick = () =>
+  document.getElementById("musicDeckModal").classList.add("hidden");
+
+document.querySelectorAll("#musicDeckTabs .seg-btn").forEach((btn) => {
+  btn.onclick = () => {
+    activeMusicDeckTab = btn.dataset.mtab || "youtube";
+    setMusicSearchError(null);
+    renderMusicDeckModal();
+  };
+});
+
+document.getElementById("ytUrlForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("ytUrlInput");
+  const raw = input.value.trim();
+  if (!extractYouTubeVideoId(raw)) {
+    setMusicSearchError("Paste a valid YouTube or YouTube Music link (e.g. youtu.be/… or youtube.com/watch?v=…)");
+    return;
+  }
+  setMusicSearchError(null);
+  const submitBtn = document.getElementById("cueYtUrlBtn");
+  submitBtn.disabled = true;
+  submitBtn.textContent = "Loading…";
+  try {
+    const track = await resolveYouTubeTrackWeb(raw);
+    if (track) {
+      input.value = "";
+      await cueSharedTrack(track, true);
+    }
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Play";
+  }
+};
+
+document.getElementById("radioSearchForm").onsubmit = (e) => {
+  e.preventDefault();
+  const q = document.getElementById("radioSearchInput").value.trim();
+  selectedRadioQuickTag = RADIO_QUICK_TAGS.find((t) => t.toLowerCase() === q.toLowerCase()) || "";
+  runRadioDirectorySearch(q);
+};
+
+document.getElementById("songSearchForm").onsubmit = (e) => {
+  e.preventDefault();
+  const q = document.getElementById("songSearchInput").value.trim();
+  runSongPreviewSearch(q);
+};
+
+document.getElementById("npJoinBtn").onclick = () => joinSharedListening();
+document.getElementById("npDismissBtn").onclick = () => dismissMusicInvite();
+document.getElementById("npMetaBtn").onclick = () => openMusicDeckModal();
+document.getElementById("npDeckBtn").onclick = () => openMusicDeckModal();
+document.getElementById("npPlayPauseBtn").onclick = () => toggleSharedMusicPlayPause();
+document.getElementById("npMuteBtn").onclick = () => toggleLocalMusicMute();
+document.getElementById("npExpandBtn").onclick = () => toggleMusicVideoExpanded();
+document.getElementById("npStopBtn").onclick = () => stopSharedMusic(true);
+document.getElementById("npSwitchTrackBtn").onclick = () => openMusicDeckModal();
 
 // Report sheet
 document.getElementById("reportChatBtn").onclick = () => {

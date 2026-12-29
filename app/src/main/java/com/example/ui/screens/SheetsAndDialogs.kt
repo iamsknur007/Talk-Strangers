@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -65,9 +66,11 @@ fun IcebreakerAndGamesSheet(
     inLiveChat: Boolean,
     peerSketchOpen: Boolean,
     activeAmbientSound: AmbientSound,
+    activeSharedTrackTitle: String?,
     onDismiss: () -> Unit,
     onSendIcebreaker: (String) -> Unit,
     onStartMiniGame: (MiniGame) -> Unit,
+    onOpenMusicDeck: () -> Unit,
     onOpenBlindCard: () -> Unit,
     onOpenSketchpad: () -> Unit,
     onOpenAmbient: () -> Unit,
@@ -105,6 +108,19 @@ fun IcebreakerAndGamesSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        RitualTrayRow(
+                            icon = Icons.Outlined.Headphones,
+                            title = "Shared Listening Room",
+                            subtitle = if (!activeSharedTrackTitle.isNullOrBlank())
+                                "Playing: $activeSharedTrackTitle"
+                            else
+                                "Free YouTube, 24/7 live radio & song previews together",
+                            actionLabel = if (!activeSharedTrackTitle.isNullOrBlank()) "Live" else "Listen",
+                            showLiveDot = !activeSharedTrackTitle.isNullOrBlank(),
+                            testTag = "tray_open_music_deck",
+                            onClick = onOpenMusicDeck
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         RitualTrayRow(
                             icon = Icons.Outlined.VisibilityOff,
                             title = "Blind Simultaneous Answer",

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Hind+Siliguri:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=9" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <canvas id="wallpaperCanvas" aria-hidden="true"></canvas>
@@ -158,6 +158,110 @@
           </button>
 
           <button type="button" id="nextStrangerBtn" class="text-action-btn">Next</button>
+        </div>
+
+        <!-- SLIM TOP NOW PLAYING BAR (One-Tap Consent + Visible Official YouTube / Live Radio Co-DJ Strip) -->
+        <div id="nowPlayingBar" class="now-playing-bar hidden" role="region" aria-label="Shared listening player">
+          <div id="npInviteRow" class="np-invite-row hidden">
+            <div class="np-thumb-chip">
+              <img id="npInviteThumbImg" class="np-thumb-img hidden" alt="" />
+              <span id="npInviteGlyph" class="np-glyph" aria-hidden="true">♫</span>
+            </div>
+            <div class="np-meta-col">
+              <span id="npInviteTag" class="np-source-tag">STRANGER PUT ON YOUTUBE</span>
+              <strong id="npInviteTitle" class="np-title-line"></strong>
+              <small id="npInviteSub" class="np-sub-line">Tap Join once to listen &amp; DJ together</small>
+            </div>
+            <div class="np-invite-actions">
+              <button type="button" id="npJoinBtn" class="np-join-btn">Join</button>
+              <button type="button" id="npDismissBtn" class="icon-btn-sm" aria-label="Dismiss music invite">✕</button>
+            </div>
+          </div>
+
+          <div id="npActiveWrap" class="np-active-wrap hidden">
+            <div class="np-main-row">
+              <div id="npMediaStage" class="np-media-stage">
+                <div id="ytEmbedWrap" class="yt-embed-wrap hidden">
+                  <div id="ytPlayerHost"></div>
+                </div>
+                <div id="npAudioThumbBox" class="np-audio-thumb">
+                  <img id="npAudioThumbImg" class="np-thumb-img hidden" alt="" />
+                  <span id="npAudioGlyph" class="np-glyph" aria-hidden="true">♫</span>
+                </div>
+              </div>
+
+              <div class="np-bar-right">
+                <button type="button" id="npMetaBtn" class="np-meta-btn" aria-label="Open Shared Listening Room">
+                  <span class="np-title-row">
+                    <span id="npPeerDot" class="status-dot"></span>
+                    <strong id="npTitleText" class="np-title-line"></strong>
+                  </span>
+                  <small id="npSubText" class="np-sub-line"></small>
+                </button>
+
+                <div class="np-controls">
+                  <button type="button" id="npPlayPauseBtn" class="icon-btn np-ctrl-btn" aria-label="Play or pause shared track" title="Play / Pause">
+                    <svg id="npIconPlay" class="svg-icon" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M8 5v14l11-7z"></path>
+                    </svg>
+                    <svg id="npIconPause" class="svg-icon hidden" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M6 5h4v14H6zm8 0h4v14h-4z"></path>
+                    </svg>
+                  </button>
+
+                  <button type="button" id="npMuteBtn" class="icon-btn np-ctrl-btn" aria-label="Mute shared music on my device" title="Local mute">
+                    <svg id="npIconUnmuted" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    </svg>
+                    <svg id="npIconMuted" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                      <line x1="23" x2="17" y1="9" y2="15"></line>
+                      <line x1="17" x2="23" y1="9" y2="15"></line>
+                    </svg>
+                  </button>
+
+                  <button type="button" id="npExpandBtn" class="icon-btn np-ctrl-btn hidden" aria-label="Expand or collapse YouTube video frame" title="Expand video">
+                    <svg id="npIconExpand" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 3 21 3 21 9"></polyline>
+                      <polyline points="9 21 3 21 3 15"></polyline>
+                      <line x1="21" x2="14" y1="3" y2="10"></line>
+                      <line x1="3" x2="10" y1="21" y2="14"></line>
+                    </svg>
+                    <svg id="npIconCollapse" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="4 14 10 14 10 20"></polyline>
+                      <polyline points="20 10 14 10 14 4"></polyline>
+                      <line x1="14" x2="21" y1="10" y2="3"></line>
+                      <line x1="3" x2="10" y1="21" y2="14"></line>
+                    </svg>
+                  </button>
+
+                  <button type="button" id="npDeckBtn" class="icon-btn np-ctrl-btn" aria-label="Switch song or station" title="Music deck">
+                    <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M9 18V5l12-2v13"></path>
+                      <circle cx="6" cy="18" r="3"></circle>
+                      <circle cx="18" cy="16" r="3"></circle>
+                    </svg>
+                  </button>
+
+                  <button type="button" id="npStopBtn" class="icon-btn np-ctrl-btn" aria-label="Stop shared listening" title="Stop music">
+                    <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="18" x2="6" y1="6" y2="18"></line>
+                      <line x1="6" x2="18" y1="6" y2="18"></line>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="npEmbedErrorRow" class="np-error-strip hidden">
+              <small class="muted">Uploader disabled embedded playback for this video.</small>
+              <div class="np-error-actions">
+                <a id="npOpenExternalLink" class="inline-link compact-link" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">Open YouTube ↗</a>
+                <button type="button" id="npSwitchTrackBtn" class="outline-btn-sm">Pick another</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div id="miniGameBanner" class="game-banner hidden">
@@ -436,6 +540,24 @@
           <button type="button" id="closeTrayTopBtn" class="icon-btn-sm" aria-label="Close">✕</button>
         </div>
         <div class="hairline-list">
+          <button type="button" id="openMusicDeckBtn" class="hairline-item ritual-item">
+            <div class="ritual-item-left">
+              <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+              </svg>
+              <div>
+                <div class="ritual-title-row">
+                  <strong class="row-title">Shared Listening Room</strong>
+                  <span id="trayMusicLiveDot" class="status-dot connected hidden"></span>
+                </div>
+                <small id="trayMusicSubtitle" class="block-muted">Listen to YouTube, 24/7 radio, or song previews together free</small>
+              </div>
+            </div>
+            <span id="trayMusicAction" class="mono-accent">Play</span>
+          </button>
+
           <button type="button" id="openBlindCardBtn" class="hairline-item ritual-item">
             <div class="ritual-item-left">
               <svg class="svg-icon ritual-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -633,6 +755,74 @@
     </div>
   </div>
 
+  <!-- SHEET: SHARED LISTENING ROOM (FREE YOUTUBE, 24/7 LIVE RADIO & SONG PREVIEWS) -->
+  <div id="musicDeckModal" class="modal-backdrop hidden">
+    <div class="modal-sheet music-deck-sheet" role="dialog" aria-label="Shared listening room">
+      <div class="modal-header">
+        <div>
+          <h3 class="serif-sheet-title">Shared Listening Room</h3>
+          <small class="muted">Free YouTube, live radio &amp; song previews — streamed live, never saved.</small>
+        </div>
+        <button type="button" id="closeMusicDeckModalBtn" class="icon-btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <div class="segmented" id="musicDeckTabs" role="tablist" aria-label="Music sources">
+        <button type="button" class="seg-btn selected" data-mtab="youtube">YouTube</button>
+        <button type="button" class="seg-btn" data-mtab="radio">Live Radio</button>
+        <button type="button" class="seg-btn" data-mtab="songs">Song Search</button>
+      </div>
+
+      <div id="musicSearchErrorBox" class="music-search-error hidden" role="status"></div>
+
+      <!-- TAB 1: YOUTUBE -->
+      <div id="musicTabYoutube" class="music-tab-pane">
+        <form id="ytUrlForm" class="music-search-row">
+          <input
+            id="ytUrlInput"
+            type="url"
+            autocomplete="off"
+            placeholder="Paste YouTube or YouTube Music link…"
+            class="clean-text-input"
+          />
+          <button type="submit" id="cueYtUrlBtn" class="music-submit-btn">Play</button>
+        </form>
+        <span class="spec-label">24/7 embed-ready YouTube mixes</span>
+        <div id="curatedYtList" class="hairline-list scroll-pane"></div>
+      </div>
+
+      <!-- TAB 2: LIVE RADIO -->
+      <div id="musicTabRadio" class="music-tab-pane hidden">
+        <form id="radioSearchForm" class="music-search-row">
+          <input
+            id="radioSearchInput"
+            type="search"
+            autocomplete="off"
+            placeholder="Search radio (Bangla, Jazz, Lofi)…"
+            class="clean-text-input"
+          />
+          <button type="submit" id="radioSearchBtn" class="music-submit-btn">Find</button>
+        </form>
+        <div id="radioQuickTags" class="quick-tag-strip"></div>
+        <div id="radioResultsList" class="hairline-list scroll-pane"></div>
+      </div>
+
+      <!-- TAB 3: SONG PREVIEWS -->
+      <div id="musicTabSongs" class="music-tab-pane hidden">
+        <form id="songSearchForm" class="music-search-row">
+          <input
+            id="songSearchInput"
+            type="search"
+            autocomplete="off"
+            placeholder="Search any song or artist (30s preview)…"
+            class="clean-text-input"
+          />
+          <button type="submit" id="songSearchBtn" class="music-submit-btn">Find</button>
+        </form>
+        <div id="songResultsList" class="hairline-list scroll-pane"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- SHEET: REPORT & BLOCK -->
   <div id="reportModal" class="modal-backdrop hidden">
     <div class="modal-sheet" role="dialog" aria-label="Report stranger">
@@ -655,6 +845,6 @@
 
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>

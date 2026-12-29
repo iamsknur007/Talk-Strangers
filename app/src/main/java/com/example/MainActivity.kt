@@ -65,6 +65,7 @@ import com.example.ui.screens.ReconnectScreen
 import com.example.ui.screens.ReportAndBlockDialog
 import com.example.ui.screens.SearchingScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SharedMusicDeckSheet
 import com.example.ui.screens.TrustCapsuleSheet
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.TwoStrangersTheme
@@ -268,6 +269,16 @@ private fun TalkStrangesApp() {
                             onAnswerBlindCard = { cardId -> vm.openBlindCardComposer(cardId) },
                             onUnlockCapsule = { capId -> vm.openTrustCapsuleSheet(capId) },
                             onToggleAmbientMute = vm::toggleLocalAmbientMute,
+                            onJoinSharedMusic = vm::joinSharedListening,
+                            onToggleMusicPlayPause = vm::toggleSharedMusicPlayPause,
+                            onToggleMusicLocalMute = vm::toggleLocalMusicMute,
+                            onToggleMusicExpand = vm::toggleMusicVideoExpanded,
+                            onOpenMusicDeck = vm::openMusicDeckSheet,
+                            onStopSharedMusic = vm::stopSharedMusic,
+                            onCueSharedTrack = vm::cueSharedTrack,
+                            onYouTubeUserStateChange = vm::onYouTubeUserStateChange,
+                            onYouTubeEmbedError = vm::onYouTubeEmbedError,
+                            onYouTubeMetaResolved = vm::onYouTubeMetaResolved,
                             onCopiedFeedback = {
                                 scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
                             },
@@ -336,6 +347,7 @@ private fun TalkStrangesApp() {
                 inLiveChat = state.destination == AppDestination.CHAT,
                 peerSketchOpen = state.peerSketchOpen,
                 activeAmbientSound = state.activeAmbientSound,
+                activeSharedTrackTitle = state.sharedMusic.activeTrack?.title,
                 onDismiss = vm::closeIcebreakerSheet,
                 onSendIcebreaker = {
                     vm.closeIcebreakerSheet()
@@ -354,10 +366,27 @@ private fun TalkStrangesApp() {
                         vm.startSearch()
                     }
                 },
+                onOpenMusicDeck = vm::openMusicDeckSheet,
                 onOpenBlindCard = { vm.openBlindCardComposer(null) },
                 onOpenSketchpad = vm::openSketchpadSheet,
                 onOpenAmbient = vm::openAmbientSheet,
                 onOpenTrustCapsule = { vm.openTrustCapsuleSheet(null) }
+            )
+        }
+
+        if (state.showMusicDeckSheet) {
+            SharedMusicDeckSheet(
+                musicState = state.sharedMusic,
+                radioResults = state.radioSearchResults,
+                songPreviewResults = state.songPreviewResults,
+                isLoadingMusicSearch = state.isMusicSearching,
+                musicSearchError = state.musicSearchError,
+                onDismiss = vm::closeMusicDeckSheet,
+                onCueYouTubeUrl = vm::cueYouTubeUrl,
+                onCueTrack = vm::cueSharedTrack,
+                onSearchRadio = vm::searchRadioStations,
+                onSearchSongPreviews = vm::searchSongPreviews,
+                onStopMusic = vm::stopSharedMusic
             )
         }
 
