@@ -13,14 +13,17 @@ import com.example.data.VoiceParticipant
 import com.example.data.VoicePitchPreset
 import com.example.data.VoiceRole
 import com.example.data.audio.GranularPitchShifter
+import com.example.data.audio.HumanVoiceIsolator
 import com.example.data.audio.ImaAdpcmCodec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Random
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -185,5 +188,66 @@ class ExampleRobolectricTest {
     val voiceState = GroupVoiceState(inVoice = true, participants = participants)
     assertEquals(4, voiceState.activeSpeakerCount)
     assertEquals(5, voiceState.listenerCount)
+  }
+
+  @Test
+  fun `human voice isolator suppresses fan hum and transient clicks while isolating human voice`() {
+    val isolator = HumanVoiceIsolator(ImaAdpcmCodec.SAMPLE_RATE_HZ)
+    val rng = Random(42L)
+    val frameLen = ImaAdpcmCodec.FRAME_SAMPLES
+
+    // 1) 6 frames (360 ms) of loud stationary room fan hiss + 60 Hz AC hum (no human voice)
+    var lastNoiseResult: HumanVoiceIsolator.IsolationResult? = null
+    repeat(6) { fIdx ->
+      val noisyFrame = ShortArray(frameLen) { s ->
+        val globalIdx = fIdx * frameLen + s
+        val t = globalIdx.toDouble() / ImaAdpcmCodec.SAMPLE_RATE_HZ.toDouble()
+        val hum60Hz = 0.14 * sin(2.0 * PI * 60.0 * t)
+        val fanHiss = (rng.nextDouble() * 2.0 - 1.0) * 0.055
+        ((hum60Hz + fanHiss) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+      }
+      lastNoiseResult = isolator.processFrameInPlace(noisyFrame, frameLen, isPushToTalk = false)
+    }
+    assertNotNull(lastNoiseResult)
+    assertFalse("Stationary fan & 60 Hz hum must not trigger human voice detection", lastNoiseResult!!.isHumanSpeech)
+    assertTrue(
+      "Expected heavy suppression of fan & hum noise, got cleanRms=${lastNoiseResult!!.cleanRms}",
+      lastNoiseResult!!.cleanRms < 0.004f
+    )
+
+    // 2) Single sharp 4 ms keyboard click spike embedded in fan noise must be rejected
+    val clickFrame = ShortArray(frameLen) { s ->
+      val fanHiss = (rng.nextDouble() * 2.0 - 1.0) * 0.05
+      val click = if (s in 100..145) (if (s % 2 == 0) 0.45 else -0.45) else 0.0
+      ((fanHiss + click) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+    }
+    val clickResult = isolator.processFrameInPlace(clickFrame, frameLen, isPushToTalk = false)
+    assertFalse("Single transient keyboard click must not trigger human speech gate", clickResult.isHumanSpeech)
+
+    // 3) Human voiced vowel harmonics (F0 = 180 Hz + F1/F2 formants) mixed on top of the SAME fan + 60 Hz hum
+    var voiceDetectedResult: HumanVoiceIsolator.IsolationResult? = null
+    repeat(4) { fIdx ->
+      val speechPlusNoise = ShortArray(frameLen) { s ->
+        val globalIdx = (7 + fIdx) * frameLen + s
+        val t = globalIdx.toDouble() / ImaAdpcmCodec.SAMPLE_RATE_HZ.toDouble()
+        val hum60Hz = 0.14 * sin(2.0 * PI * 60.0 * t)
+        val fanHiss = (rng.nextDouble() * 2.0 - 1.0) * 0.055
+        val humanVoice =
+          0.22 * sin(2.0 * PI * 180.0 * t) +
+            0.18 * sin(2.0 * PI * 360.0 * t) +
+            0.15 * sin(2.0 * PI * 540.0 * t) +
+            0.11 * sin(2.0 * PI * 720.0 * t) +
+            0.08 * sin(2.0 * PI * 1260.0 * t) +
+            0.05 * sin(2.0 * PI * 2160.0 * t)
+        ((hum60Hz + fanHiss + humanVoice) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+      }
+      voiceDetectedResult = isolator.processFrameInPlace(speechPlusNoise, frameLen, isPushToTalk = false)
+    }
+    assertNotNull(voiceDetectedResult)
+    assertTrue("Human vocal harmonics must be identified over background fan noise", voiceDetectedResult!!.isHumanSpeech)
+    assertTrue(
+      "Isolated human voice must retain clear speech RMS, got ${voiceDetectedResult!!.cleanRms}",
+      voiceDetectedResult!!.cleanRms > 0.08f
+    )
   }
 }

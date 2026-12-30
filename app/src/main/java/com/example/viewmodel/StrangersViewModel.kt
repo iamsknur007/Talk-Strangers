@@ -3199,6 +3199,7 @@ class StrangersViewModel(
         if (mode == VoiceMicMode.MUTED) {
             pttReleaseJob?.cancel()
             pttReleaseJob = null
+            groupVoiceEngine.setPushToTalkMode(false)
             groupVoiceEngine.setCaptureActive(shouldCapture = false, shouldTransmit = false)
             _uiState.update { st ->
                 val gv = st.groupVoice
@@ -3254,9 +3255,11 @@ class StrangersViewModel(
         groupVoiceEngine.setPitchDisguise(fresh.groupVoice.myPitchPreset)
 
         if (mode == VoiceMicMode.OPEN_MIC) {
+            groupVoiceEngine.setPushToTalkMode(false)
             groupVoiceEngine.setCaptureActive(shouldCapture = true, shouldTransmit = true)
         } else {
-            // PUSH_TO_TALK: pre-warm AudioRecord with transmit gate closed so Hold-to-Talk has 0 ms lag
+            // PUSH_TO_TALK: pre-warm AudioRecord with transmit gate closed so Hold-to-Talk has 0 ms lag & pre-calibrated noise floor
+            groupVoiceEngine.setPushToTalkMode(true)
             groupVoiceEngine.setCaptureActive(shouldCapture = true, shouldTransmit = false)
         }
 
@@ -3381,7 +3384,7 @@ class StrangersViewModel(
             st.copy(
                 groupVoice = st.groupVoice.copy(cleanAudioEnabled = next),
                 snackbarMessage = if (next)
-                    "Noise suppression & echo cancellation active"
+                    "Voice isolation & spectral noise shield active"
                 else
                     "Raw studio mic input enabled"
             )

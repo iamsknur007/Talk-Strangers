@@ -49,13 +49,16 @@ class GroupVoiceEngine(
     private var cleanAudioEnabled: Boolean = true
 
     @Volatile
+    private var pushToTalkMode: Boolean = false
+
+    @Volatile
     private var pitchPreset: VoicePitchPreset = VoicePitchPreset.NATURAL
 
     @Volatile
     private var isDeafened: Boolean = false
 
     @Volatile
-    private var desiredRoute: VoiceAudioRoute = VoiceAudioRoute.SPEAKER
+    private var desiredRoute: VoiceAudioRoute = VoicePitchRouteDefault
 
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
@@ -72,13 +75,18 @@ class GroupVoiceEngine(
 
     private var savedAudioMode: Int = AudioManager.MODE_NORMAL
 
+    companion object {
+        private val VoicePitchRouteDefault = VoiceAudioRoute.SPEAKER
+    }
+
     /**
-     *Bounded circular PCM ring buffer for a single remote speaker (~720 ms max capacity at 12 kHz)
-     * with adaptive 2-frame pre-buffer (120 ms) to absorb network jitter cleanly.
+     * Bounded circular PCM ring buffer for a single remote speaker (~720 ms max capacity at 12 kHz)
+     * with adaptive 2-frame pre-buffer (120 ms) and ADPCM de-hiss post-filtering.
      */
     private class PeerJitterStream {
         private val capacitySamples = ImaAdpcmCodec.FRAME_SAMPLES * 12 // 8640 samples = 720 ms
         private val ring = ShortArray(capacitySamples)
+        private val postFilter = VoicePlaybackPostFilter(ImaAdpcmCodec.SAMPLE_RATE_HZ)
         private var readIdx = 0
         private var writeIdx = 0
         private var buffered = 0
@@ -94,6 +102,9 @@ class GroupVoiceEngine(
             }
             lastSeq = seq
             lastPacketAtMs = nowMs
+
+            // Strip ADPCM high-frequency step quantization hiss (> 4.1 kHz) and sub-bass DC drift (< 105 Hz)
+            postFilter.processInPlace(samples, samples.size)
 
             val n = samples.size
             // Drop oldest frame if jitter buffer overflows to bound latency < 360 ms
@@ -190,6 +201,10 @@ class GroupVoiceEngine(
         if (!transmittingAllowed) {
             onLocalSpeakingChanged(false, 0f)
         }
+    }
+
+    fun setPushToTalkMode(isPtt: Boolean) {
+        pushToTalkMode = isPtt
     }
 
     fun setCleanAudio(enabled: Boolean) {
@@ -375,28 +390,22 @@ class GroupVoiceEngine(
                 NoiseSuppressor.create(sessionId)?.apply { enabled = cleanAudioEnabled }
             } else null
         }.getOrNull()
+        // Disable hardware AGC when spectral Voice Isolation is active so the phone HAL never pumps up
+        // background room/fan noise during pauses — HumanVoiceIsolator applies speech-gated vocal leveling instead.
         val agc = runCatching {
             if (AutomaticGainControl.isAvailable()) {
-                AutomaticGainControl.create(sessionId)?.apply { enabled = cleanAudioEnabled }
+                AutomaticGainControl.create(sessionId)?.apply { enabled = !cleanAudioEnabled }
             } else null
         }.getOrNull()
 
         val encState = ImaAdpcmCodec.EncoderState()
+        val voiceIsolator = HumanVoiceIsolator(sampleRate)
         val pitchShifter = GranularPitchShifter(sampleRate)
         val rawFrame = ShortArray(frameSamples)
 
-        // One-pole 85 Hz high-pass filter state: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
-        val rc = 1.0 / (2.0 * PI * 85.0)
-        val dt = 1.0 / sampleRate.toDouble()
-        val hpfAlpha = (rc / (rc + dt)).toFloat()
-        var prevX = 0f
-        var prevY = 0f
-
-        var noiseFloor = 0.008f
-        var gateGain = 0f
-        var speakingHoldFrames = 0
         var lastSpeakingReported = false
         var appliedCleanToggle = cleanAudioEnabled
+        var wasTransmitting = false
 
         try {
             record.startRecording()
@@ -414,10 +423,22 @@ class GroupVoiceEngine(
                 if (cleanNow != appliedCleanToggle) {
                     appliedCleanToggle = cleanNow
                     runCatching { ns?.enabled = cleanNow }
-                    runCatching { agc?.enabled = cleanNow }
+                    runCatching { agc?.enabled = !cleanNow }
+                    if (cleanNow) {
+                        voiceIsolator.reset()
+                    }
                 }
 
+                val isPtt = pushToTalkMode
                 if (!transmittingAllowed) {
+                    // Keep calibrating the room's background noise spectrum passively while PTT button is idle
+                    // so the very first word spoken on Hold-to-Talk already has an accurate noise profile!
+                    if (cleanNow && isPtt) {
+                        voiceIsolator.processFrameInPlace(rawFrame, frameSamples, isPushToTalk = false)
+                    } else if (wasTransmitting) {
+                        voiceIsolator.reset()
+                    }
+                    wasTransmitting = false
                     encState.reset()
                     if (lastSpeakingReported) {
                         lastSpeakingReported = false
@@ -425,64 +446,43 @@ class GroupVoiceEngine(
                     }
                     continue
                 }
+                wasTransmitting = true
 
-                // 1) 85 Hz High-Pass rumble removal + RMS calculation
-                var sumSq = 0.0
+                // 1) STFT Spectral Wiener Voice Isolation & Multi-Feature Human Voice Detection
+                val voiceActive: Boolean
+                val cleanRms: Float
                 if (cleanNow) {
-                    for (i in 0 until frameSamples) {
-                        val x = rawFrame[i].toFloat()
-                        val y = hpfAlpha * (prevY + x - prevX)
-                        prevX = x
-                        prevY = y
-                        val clamped = y.roundToInt().coerceIn(-32768, 32767)
-                        rawFrame[i] = clamped.toShort()
-                        val norm = clamped / 32768.0
-                        sumSq += norm * norm
-                    }
+                    val result = voiceIsolator.processFrameInPlace(
+                        pcm = rawFrame,
+                        count = frameSamples,
+                        isPushToTalk = isPtt
+                    )
+                    voiceActive = result.isHumanSpeech
+                    cleanRms = result.cleanRms
                 } else {
+                    var sumSq = 0.0
                     for (i in 0 until frameSamples) {
                         val norm = rawFrame[i] / 32768.0
                         sumSq += norm * norm
                     }
+                    cleanRms = sqrt(sumSq / frameSamples.toDouble()).toFloat()
+                    voiceActive = isPtt || cleanRms >= 0.008f
                 }
 
-                val rms = sqrt(sumSq / frameSamples.toDouble()).toFloat()
-
-                // 2) Adaptive noise floor & VAD gate
-                if (rms < noiseFloor * 1.6f) {
-                    noiseFloor = (noiseFloor * 0.96f + rms * 0.04f).coerceIn(0.004f, 0.035f)
-                }
-                val vadThreshold = if (cleanNow) (noiseFloor * 2.35f).coerceAtLeast(0.013f) else 0.008f
-                if (rms >= vadThreshold) {
-                    speakingHoldFrames = 6 // 360 ms hangover so trailing syllables are never clipped
-                } else if (speakingHoldFrames > 0) {
-                    speakingHoldFrames--
-                }
-
-                val voiceActive = speakingHoldFrames > 0
-                val targetGate = if (voiceActive) 1.0f else 0.0f
-
-                if (cleanNow) {
-                    for (i in 0 until frameSamples) {
-                        gateGain += (targetGate - gateGain) * 0.04f
-                        rawFrame[i] = (rawFrame[i] * gateGain).roundToInt().coerceIn(-32768, 32767).toShort()
-                    }
-                }
-
-                val uiLevel = if (voiceActive) (rms * 4.5f).coerceIn(0.06f, 1f) else 0f
+                val uiLevel = if (voiceActive) (cleanRms * 5.0f).coerceIn(0.06f, 1f) else 0f
                 if (voiceActive != lastSpeakingReported || voiceActive) {
                     lastSpeakingReported = voiceActive
                     onLocalSpeakingChanged(voiceActive, uiLevel)
                 }
 
-                // 3) Pre-encryption Pitch Disguise (raw voice never transmitted when disguised)
+                // 2) Pre-encryption Pitch Disguise (raw voice never transmitted when disguised)
                 val activePreset = pitchPreset
                 if (activePreset != VoicePitchPreset.NATURAL) {
                     pitchShifter.processInPlace(rawFrame, frameSamples, activePreset.ratio)
                 }
 
-                // 4) Transmit encrypted ADPCM frame only while VAD is active (saves bandwidth in silence)
-                if (voiceActive) {
+                // 3) Transmit encrypted ADPCM frame only when human speech is present (or PTT held with isolated speech)
+                if (voiceActive || (isPtt && cleanRms >= 0.0025f)) {
                     val encoded = ImaAdpcmCodec.encodeFrame(rawFrame, encState)
                     onEncodedVoiceFrame(encoded, uiLevel)
                 } else {

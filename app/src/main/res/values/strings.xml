@@ -26,8 +26,8 @@
     <string name="voice_listeners_header">LISTENING IN</string>
     <string name="voice_mode_header">YOUR MIC MODE</string>
     <string name="voice_disguise_header">ANONYMOUS VOICE DISGUISE (PRE-ENCRYPTED)</string>
-    <string name="voice_dsp_title">Clean mic DSP</string>
-    <string name="voice_dsp_subtitle">Echo cancellation, noise suppression &amp; 85 Hz rumble filter</string>
+    <string name="voice_dsp_title">Voice isolation &amp; noise shield</string>
+    <string name="voice_dsp_subtitle">Isolates human voice frequencies and blocks background fans, hum &amp; clicks</string>
     <string name="voice_join_listen_cta">Join Voice (Listen Only)</string>
     <string name="voice_host_mute_mic">Mute mic</string>
     <string name="voice_host_to_listener">To listener</string>
